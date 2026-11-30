@@ -5606,15 +5606,16 @@ if(r.windSp===99&&i<tok.length&&/^00\d{3}$/.test(tok[i])){r.windSp=parseInt(tok[
 while(i<tok.length){
 const t=tok[i];
 if(t==='333'||t==='222'||t==='444'||t==='555')break;
-if(!/^\d{5}$/.test(t)){i++;continue;}
+// Allow 7xx// / 8xx// (solidus) — US stations often code 763// for ww=63
+if(!/^\d{5}$/.test(t) && !/^7[\d\/]{4}$/.test(t) && !/^8[\d\/]{4}$/.test(t)){i++;continue;}
 const k=t[0];
-if(k==='1')r.T=decTemp(t);
-else if(k==='2'){if(t[1]==='9'){const rh=parseInt(t.slice(2));if(!isNaN(rh))r.RH=rh;}else r.Td=decTemp(t);}
-else if(k==='3')r.Pstn=decPres(t);
-else if(k==='4')r.Pmsl=decPres(t);
-else if(k==='5')r.tendency=decTend(t);
-else if(k==='6')r.precip=decPrecip(t);
-else if(k==='7'){r.ww=t.slice(1,3);r.W1=t[3];r.W2=t[4];}
+if(k==='1'&&/^\d{5}$/.test(t))r.T=decTemp(t);
+else if(k==='2'&&/^\d{5}$/.test(t)){if(t[1]==='9'){const rh=parseInt(t.slice(2));if(!isNaN(rh))r.RH=rh;}else r.Td=decTemp(t);}
+else if(k==='3'&&/^\d{5}$/.test(t))r.Pstn=decPres(t);
+else if(k==='4'&&/^\d{5}$/.test(t))r.Pmsl=decPres(t);
+else if(k==='5'&&/^\d{5}$/.test(t))r.tendency=decTend(t);
+else if(k==='6'&&/^\d{5}$/.test(t))r.precip=decPrecip(t);
+else if(k==='7'){r.ww=t.slice(1,3).replace(/\D/g,''); if(r.ww.length===1)r.ww='0'+r.ww; r.W1=t[3];r.W2=t[4];}
 else if(k==='8'){r.Nh=t[1];r.CL=t[2];r.CM=t[3];r.CH=t[4];}
 i++;
 }
@@ -8118,9 +8119,9 @@ function owDecode(repText){
         const dd=parseInt(t.slice(1,3),10);
         if(dd<=36||dd===0||dd===99) r.N=t[0];
       }
-      if(/^7\d{4}$/.test(t)){
-        const w=parseInt(t.slice(1,3),10);
-        if(!isNaN(w) && (r.ww==null||r.ww===''||parseInt(r.ww,10)<10)) r.ww=String(w).padStart(2,'0');
+      if(/^7[\d\/]{4}$/.test(t)){
+        const w=parseInt(t.slice(1,3).replace(/\D/g,''),10);
+        if(!isNaN(w) && (r.ww==null||r.ww===''||parseInt(r.ww,10)<10||true)) r.ww=String(w).padStart(2,'0');
       }
     }
   }catch(e){}

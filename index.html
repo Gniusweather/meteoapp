@@ -7926,28 +7926,19 @@ function owWxFromMetar(raw){
 }
 function owParseR24(raw){
   if(!raw) return null;
-  // ONLY section 333 — never section-1 7wwW1W2 (that produced absurd values e.g. 832.5)
+  // ONLY section 333 group 7 (24h RRRR) — never section-1 6/7 groups
   const s3=String(raw).match(/\b333\b([\s\S]{0,280}?)(?:\b222\b|\b444\b|\b555\b|=|$)/);
   if(!s3) return null;
   const block=s3[1];
-  let m=block.match(/\b7(\d{4})\b/);
+  const m=block.match(/\b7(\d{4})\b/);
   if(m){
     const n=parseInt(m[1],10);
     if(!isNaN(n)&&n<9998){
       if(n>=9900) return (n-9900)/10;
       const mm=n/10;
-      // Caribbean daily rain sanity (reject garbage)
       if(mm>=0 && mm<=400) return mm;
     }
     if(n>=9999) return 0;
-  }
-  m=block.match(/\b6(\d{3})(\d)\b/);
-  if(m){
-    const n=parseInt(m[1],10);
-    let mm=null;
-    if(!isNaN(n)&&n<990) mm=n/10;
-    else if(n>=990&&n<=999) mm=(n-990)/10;
-    if(mm!=null && mm>=0 && mm<=400) return mm;
   }
   return null;
 }
@@ -8584,10 +8575,9 @@ async function owLoad(force, emptyOnly){
         if(rrE(row.tmax2) && isFinite(g.tmax)){ row.tmax2=owRound(g.tmax); }
         if(rrE(row.tmin2) && isFinite(g.tmin)){ row.tmin2=owRound(g.tmin); }
         if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
+          // gsynres Prec is authoritative daily total (incl. 0.0) — overwrite short-period junk
           const rr=(Math.round(g.rr*10)/10).toFixed(1);
-          // Prefer existing SYNOP section-3 24h rain; gsynres only fills gaps
-          if(rrE(row.rr)) row.rr=rr;
-          if(rrE(row.rr2)) row.rr2=rr;
+          row.rr=rr; row.rr2=rr;
         }
       }));
     }
@@ -9514,9 +9504,10 @@ async function ovzFetchSynop(wmo, icao){
   if(!r.text || !/AAXX/.test(r.text)) return null;
   var dToday = ovzUtcDay(0), dYest = ovzUtcDay(-1);
   var out = { tmax:null, tmin:null, precip:null, wt:null, src:'S' };
-  var tmax18 = null, tmin06 = null, tmin00 = null;
+  var tmax18 = null, tmax12 = null, tmin06 = null, tmin00 = null;
   var w12 = null, p12 = null, pSum6 = 0, pSeen6 = false;
   var tHourly = [];                                     // TNCE/EHAM: temps 06Z–12Z
+  var abcMax = (icao === 'TNCA' || icao === 'TNCC' || icao === 'TNCM');
   r.text.split('\n').forEach(function(line){
     var m = line.match(/^(\d{5}),(\d{4}),(\d{2}),(\d{2}),(\d{2}),(\d{2}),(.*)$/);
     if(!m || m[1] !== String(wmo)) return;
@@ -9533,6 +9524,8 @@ async function ovzFetchSynop(wmo, icao){
     // Tmax: gisteren 18Z (1-groep sectie 3) — tolerantie vangt US-stations
     // op die hun "18Z"-melding al om 17:56Z indienen (zie ovzMatchesSynopticHour)
     if(ovzMatchesSynopticHour(day,hh,mm,dYest,18) && ok(P.temp_max) && ovzTempPlausible(P.temp_max, P.temp_c)) tmax18 = P.temp_max;
+    // TNCA/TNCC/TNCM: also section-3 group 1 at today 12Z for max
+    if(abcMax && ovzMatchesSynopticHour(day,hh,mm,dToday,12) && ok(P.temp_max) && ovzTempPlausible(P.temp_max, P.temp_c)) tmax12 = P.temp_max;
     // Tmin: vandaag 06Z (2-groep sectie 3); backup vandaag 00Z
     if(ovzMatchesSynopticHour(day,hh,mm,dToday,6) && ok(P.temp_min) && ovzTempPlausible(P.temp_min, P.temp_c)) tmin06 = P.temp_min;
     if(ovzMatchesSynopticHour(day,hh,mm,dToday,0) && ok(P.temp_min) && ovzTempPlausible(P.temp_min, P.temp_c)) tmin00 = P.temp_min;
@@ -9560,7 +9553,8 @@ async function ovzFetchSynop(wmo, icao){
   if(ovzIsHourly(icao)){
     if(tHourly.length){ out.tmax = Math.max.apply(null, tHourly); out.tmin = Math.min.apply(null, tHourly); }
   } else {
-    out.tmax = tmax18;
+    // ABC: prefer today 12Z section-3 group 1, else yesterday 18Z
+    out.tmax = abcMax ? (tmax12 != null ? tmax12 : tmax18) : tmax18;
     out.tmin = tmin06 != null ? tmin06 : tmin00;
   }
   out.wt = w12;

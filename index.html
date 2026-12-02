@@ -7621,7 +7621,6 @@ if(m){
 const n=parseInt(m[1],10);
 if(!isNaN(n)){
 if(n>=9998) p24=0;
-else if(n>=9900) p24=(n-9900)/10;
 else p24=n/10;
 }
 }
@@ -7748,6 +7747,42 @@ async function owFetchGsynresForce(ind, y, mo, d){
   _gsynCache[ck]=res;
   return res;
 }
+async function owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key){
+  const hard=[['MUHA','78224'],['SVVA','80472']];
+  const emp=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
+  let any=false;
+  for(let hi=0;hi<hard.length;hi++){
+    const icao=hard[hi][0], ind=hard[hi][1];
+    const mi=OW_STATIONS.findIndex(function(st){return st.icao===icao;});
+    if(mi<0) continue;
+    const row=rows[mi];
+    if(!row||row.sep) continue;
+    let g=await owFetchGsynresForce(ind, y, mo, d);
+    if(!g){
+      try{ const lg=JSON.parse(localStorage.getItem('meteo_gsynLast_'+icao)||'null'); if(lg&&isFinite(lg.tmax)&&lg.day===y+'-'+mo+'-'+d) g=lg; }catch(e){}
+    }
+    if(!g) continue;
+    any=true;
+    if(emp(row.tmax)&&isFinite(g.tmax)) row.tmax=owRound(g.tmax);
+    if(emp(row.tmin)&&isFinite(g.tmin)) row.tmin=owRound(g.tmin);
+    if(emp(row.tmax2)&&isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
+    if(emp(row.tmin2)&&isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
+    if(g.rr!=null&&isFinite(g.rr)&&g.rr>=0&&g.rr<=400){
+      const rr=(Math.round(g.rr*10)/10).toFixed(1);
+      row.rr=rr; row.rr2=rr; // gsynres Prec is the authoritative daily total
+    }
+    try{ localStorage.setItem('meteo_gsynLast_'+icao, JSON.stringify({tmax:g.tmax,tmin:g.tmin,rr:g.rr,day:y+'-'+mo+'-'+d,at:Date.now()})); }catch(e){}
+  }
+  if(any){
+    try{
+      owWriteKeep(key, rows);
+      owRender(rows, fd, true);
+      owRender(rows, fd, true, 'ow2-table-host', 'wx2');
+    }catch(e){}
+  }
+  return any;
+}
+
 async function owFetchGsynres(ind, y, mo, d){
   const ck=String(ind)+'|'+y+'-'+mo+'-'+d;
   if(_gsynCache[ck]) return _gsynCache[ck];
@@ -7934,7 +7969,6 @@ function owParseR24(raw){
   if(m){
     const n=parseInt(m[1],10);
     if(!isNaN(n)&&n<9998){
-      if(n>=9900) return (n-9900)/10;
       const mm=n/10;
       if(mm>=0 && mm<=400) return mm;
     }
@@ -8269,7 +8303,8 @@ function owRowFilledOw(row){
 }
 function owRowFilledOw2(row){
   if(!row||row.sep) return true;
-  return !!(row.wx2) && row.tmax2!==''&&row.tmax2!=null && row.tmin2!==''&&row.tmin2!=null && row.rr2!==''&&row.rr2!=null;
+  const ph=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='--.--'; };
+  return !!(row.wx2) && !ph(row.tmax2) && !ph(row.tmin2) && !ph(row.rr2);
 }
 function owRowNeedsSynop(row){
   return !owRowFilledOw(row) || !owRowFilledOw2(row);
@@ -8515,9 +8550,9 @@ async function owLoad(force, emptyOnly){
     // wwOnly (tab empty-only on complete rows): weertype already updated; skip synop climate
     if(!wwOnly){
       // a cell from a fallback hour (17Z/05Z) is replaced once the 12Z report carries the value
-      if(tmax!=null && (force || row.tmax==null||row.tmax===''||row.tmax==='—.—'||(row.tmaxFb&&!tmaxFb))){ row.tmax=owRound(tmax); row.tmaxFb=tmaxFb; if(row.tmaxFb==='') row.tmax2=owRound(tmax); }
-      if(tmin!=null && (force || row.tmin==null||row.tmin===''||row.tmin==='—.—'||(row.tminFb&&!tminFb))){ row.tmin=owRound(tmin); row.tminFb=tminFb; if(row.tminFb==='') row.tmin2=owRound(tmin); }
-      if(rr!=null && (force || row.rr==null||row.rr===''||row.rr==='—.—'||row.rr==='--.--')) row.rr=(Math.round(rr*10)/10).toFixed(1);
+      if(tmax!=null && ((force&&!emptyOnly) || row.tmax==null||row.tmax===''||row.tmax==='—.—'||(row.tmaxFb&&!tmaxFb))){ row.tmax=owRound(tmax); row.tmaxFb=tmaxFb; if(row.tmaxFb==='') row.tmax2=owRound(tmax); }
+      if(tmin!=null && ((force&&!emptyOnly) || row.tmin==null||row.tmin===''||row.tmin==='—.—'||(row.tminFb&&!tminFb))){ row.tmin=owRound(tmin); row.tminFb=tminFb; if(row.tminFb==='') row.tmin2=owRound(tmin); }
+      if(rr!=null && ((force&&!emptyOnly) || row.rr==null||row.rr===''||row.rr==='—.—'||row.rr==='--.--')) row.rr=(Math.round(rr*10)/10).toFixed(1);
     }
     // OW2 climate from synop (skip when wwOnly)
     if(!wwOnly){
@@ -9858,7 +9893,7 @@ async function buildOverzicht(force){
   }
   if(myRun !== __ovzRunId) return;          // alleen de nieuwste run mag tekenen
   renderOvzTable(rows, eff, src);
-  if(st) st.textContent = 'Gevuld (' + srcLabel + ') · ' + eff + diag;
+  if(st) st.textContent = (ovzHasData(rows) ? 'Gevuld (' : 'Geen data (') + srcLabel + ') · ' + eff + diag;
 }
 
 function renderOvzTable(rows, eff, src){

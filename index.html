@@ -6730,6 +6730,13 @@ if(out&&out.ok&&out.text&&out.text.indexOf('78988')>=0) return out.text;
 }catch(e){}
 return '';
 }
+// NOAA Tgftp SYNOP bulletin for Curaçao (SMCA01 TNCC). Was called but never defined → fetchTgftp78988 always threw.
+async function ovzFetchTgftpSmca(){
+try{
+const out=await fetchRetry('https://tgftp.nws.noaa.gov/data/raw/sm/smca01.tncc..txt',2);
+return (out&&out.ok&&out.text)?out.text:'';
+}catch(e){ return ''; }
+}
 async function fetchTgftp78988(){
 try{
 const parts=[];
@@ -7659,7 +7666,7 @@ const OW_STATIONS=[
   {name:'Paramaribo',wmo:['81225'],icao:'SMJP'},
   {name:'Port of Spain',wmo:['78970'],icao:'TTPP'},
   {name:'San Juan',wmo:['78526'],icao:'TJSJ'},
-  {name:'Santo Domingo',wmo:['78486'],icao:'MDSD'},
+  {name:'Santo Domingo',wmo:['78485'],icao:'MDSD'},
   {name:'Valencia',wmo:['80472'],icao:'SVVA'}
 ];
 const OW_COORDS={
@@ -7763,10 +7770,11 @@ async function owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key){
     }
     if(!g) continue;
     any=true;
-    if(emp(row.tmax)&&isFinite(g.tmax)) row.tmax=owRound(g.tmax);
-    if(emp(row.tmin)&&isFinite(g.tmin)) row.tmin=owRound(g.tmin);
-    if(emp(row.tmax2)&&isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
-    if(emp(row.tmin2)&&isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
+    const prim=(icao==='SVVA'); // Valencia: gsynres primary
+    if((prim||emp(row.tmax))&&isFinite(g.tmax)) row.tmax=owRound(g.tmax);
+    if((prim||emp(row.tmin))&&isFinite(g.tmin)) row.tmin=owRound(g.tmin);
+    if((prim||emp(row.tmax2))&&isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
+    if((prim||emp(row.tmin2))&&isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
     if(g.rr!=null&&isFinite(g.rr)&&g.rr>=0&&g.rr<=400){
       const rr=(Math.round(g.rr*10)/10).toFixed(1);
       row.rr=rr; row.rr2=rr; // gsynres Prec is the authoritative daily total
@@ -8133,26 +8141,31 @@ function owDecode(repText){
   else if(r.Tmin===0) r.Tmin=null;
   try{
     const toks=String(repText).replace(/=/g,' ').split(/\s+/).filter(Boolean);
-    let stn=r.iiiii||null, passedStn=false, irixDone=false;
+    let stn=r.iiiii||null, passedStn=false, irixDone=false, nDone=false, wwDone=false;
     for(let i=0;i<toks.length;i++){
       const t=toks[i];
-      if(!/^\d{5}$/.test(t)) continue;
+      if(t==='333'||t==='222'||t==='444'||t==='555') break;   // Section 1 only: never read section-3 groups (7R24, 8NsChshs, …) as ww/N
+      if(!/^\d{5}$/.test(t) && !/^[78][\d\/]{4}$/.test(t)) continue;
       if(stn && t===String(stn)){ passedStn=true; continue; }
       if(!stn && i===0){ stn=t; passedStn=true; continue; }
       if(passedStn && !irixDone){ irixDone=true; continue; }
-      if(passedStn && irixDone && (r.N==null||r.N==='/') && /^[0-8]\d{4}$/.test(t)){
-        const dd=parseInt(t.slice(1,3),10);
-        if(dd<=36||dd===0||dd===99) r.N=t[0];
+      // Nddff is the group right after iRiXhVV — only that one may give N
+      if(passedStn && irixDone && !nDone){
+        nDone=true;
+        if((r.N==null||r.N==='/') && /^[0-8]\d{4}$/.test(t)) r.N=t[0];
+        continue;
       }
-      if(/^7[\d\/]{4}$/.test(t)){
+      // first 7wwW1W2 of Section 1 is present/past weather
+      if(!wwDone && /^7[\d\/]{4}$/.test(t)){
+        wwDone=true;
         const w=parseInt(t.slice(1,3).replace(/\D/g,''),10);
-        if(!isNaN(w) && (r.ww==null||r.ww===''||parseInt(r.ww,10)<10||true)) r.ww=String(w).padStart(2,'0');
+        if(!isNaN(w)) r.ww=String(w).padStart(2,'0');
       }
     }
   }catch(e){}
   if(r._r24==null){
     try{
-      const m6=String(repText).match(/\b6(\d{3})(\d)\b/);
+      const m6=String(repText).match(/\b6(\d{3})4\b/); // tR=4 → 24 h only (tR 1/2/3 are 6/12/18 h amounts)
       if(m6){
         const rr=parseInt(m6[1],10);
         if(!isNaN(rr)&&rr<990) r._r24=rr/10;
@@ -8255,10 +8268,20 @@ function ow2BuildWxTemplate(){
   const host=document.getElementById('ow2-wx-chips');
   if(!host||host.getAttribute('data-built')==='1') return;
   host.innerHTML='';
+  // ww code(s) per written weather type — shown as a small prefix only; double-click copies the text alone
+  const WWNUM={'nevel':'10','laaghangende mist':'11-12','mist':'42-49','mist op afstand':'40','mistbank':'41',
+    'neerslag op afstand':'14-16','motregen':'50-55','regen':'60-65','regen en motregen':'58-59','motregen met ijzel':'56-57',
+    'regenbui':'80-82','sneeuwbui':'85-86','hagelbui':'87-90','sneeuw':'70-75','regen en sneeuw':'68-69',
+    'onweer':'17/95/97','weerlicht':'13','stofstorm':'30-35','driftsneeuw':'36-39','windhoos':'19',
+    'bewolkt na motregen':'20','bewolkt na regen':'21','bewolkt na regenbui':'25','bewolkt na onweer':'29','bewolkt na mist':'28'};
   owWxTemplateList().forEach(function(txt){
     const sp=document.createElement('span');
     sp.className='ow2-wx-chip';
-    sp.textContent=txt;
+    if(WWNUM[txt]){
+      const nb=document.createElement('b'); nb.textContent=WWNUM[txt]; nb.style.cssText='color:#1b7cff;margin-right:5px;font-weight:700;';
+      sp.appendChild(nb);
+    }
+    sp.appendChild(document.createTextNode(txt));
     sp.setAttribute('data-copy', txt);
     sp.title='Dubbelklik om te kopiëren';
     sp.addEventListener('dblclick', function(ev){
@@ -8570,7 +8593,7 @@ async function owLoad(force, emptyOnly){
     TNCA:'78982',TNCB:'78990',TNCC:'78988',TNCE:'78873',TNCM:'78866',
     EHAM:'06240',KATL:'72219',SKBO:'80222',MUHA:'78224',MKJP:'78397',
     KMIA:'72202',KLGA:'72503',SMJP:'81225',TTPP:'78970',TJSJ:'78526',
-    MDSD:'78486',SVVA:'80472'
+    MDSD:'78485',SVVA:'80472'
   };
   try{
     const gsynList=Object.keys(GSYN);
@@ -8605,10 +8628,11 @@ async function owLoad(force, emptyOnly){
         if(!g) return;
         // SYNOP section-3 temps win; gsynres fills gaps + sets rain (incl. 0.0 / Tr)
         const rrE=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
-        if(rrE(row.tmax) && isFinite(g.tmax)){ row.tmax=owRound(g.tmax); }
-        if(rrE(row.tmin) && isFinite(g.tmin)){ row.tmin=owRound(g.tmin); }
-        if(rrE(row.tmax2) && isFinite(g.tmax)){ row.tmax2=owRound(g.tmax); }
-        if(rrE(row.tmin2) && isFinite(g.tmin)){ row.tmin2=owRound(g.tmin); }
+        const prim=(icao==='SVVA'); // Valencia: gsynres is the primary source (overrides SYNOP)
+        if((prim||rrE(row.tmax)) && isFinite(g.tmax)){ row.tmax=owRound(g.tmax); }
+        if((prim||rrE(row.tmin)) && isFinite(g.tmin)){ row.tmin=owRound(g.tmin); }
+        if((prim||rrE(row.tmax2)) && isFinite(g.tmax)){ row.tmax2=owRound(g.tmax); }
+        if((prim||rrE(row.tmin2)) && isFinite(g.tmin)){ row.tmin2=owRound(g.tmin); }
         if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
           // gsynres Prec is authoritative daily total (incl. 0.0) — overwrite short-period junk
           const rr=(Math.round(g.rr*10)/10).toFixed(1);
@@ -9297,7 +9321,7 @@ var OVZ_STATIONS = [
   {nm:'Paramaribo',     wmo:'81225', icao:'SMJP', lat: 5.45, lon:-55.19, g:2},
   {nm:'Port of Spain',  wmo:'78970', icao:'TTPP', lat:10.60, lon:-61.34, g:2},
   {nm:'San Juan',       wmo:'78526', icao:'TJSJ', lat:18.44, lon:-66.00, g:2},
-  {nm:'Santo Domingo',  wmo:'78486', icao:'MDSD', lat:18.43, lon:-69.67, g:2},
+  {nm:'Santo Domingo',  wmo:'78485', icao:'MDSD', lat:18.43, lon:-69.67, g:2},
   {nm:'Valencia',       wmo:'80472', icao:'SVVA', lat:10.15, lon:-67.93, g:2}
 ];
 
@@ -9982,6 +10006,8 @@ function ovzIsStale(){
     return !c || c.date !== ovzEffDate() || c.complete === false || !ovzHasData(c.rows);
   }catch(e){ return true; }
 }
+window.ovzWwNL = ovzWwNL;
+window.ovzWawaNL = ovzWawaNL;
 window.ow3Open = function(){
   ovzSyncButtons();
   if(!__ovzInit){ __ovzInit = true; buildOverzicht(); }

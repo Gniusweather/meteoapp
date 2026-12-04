@@ -9858,7 +9858,7 @@ async function buildOverzicht(force){
   document.querySelectorAll('[data-ovzsrc]').forEach(function(b){
     b.classList.toggle('active', b.dataset.ovzsrc === src);
   });
-  var cacheKey = 'rwc-ovz-v7-' + src; // aparte cache per bron: wisselen van tab mag nooit de vorige bron laten zien
+  var cacheKey = 'rwc-ovz-v8-' + src; // aparte cache per bron: wisselen van tab mag nooit de vorige bron laten zien
   var srcLabel = {synop:'SYNOP', metar:'METAR', openmeteo:'Open-Meteo'}[src];
   if(!force){
     try{
@@ -9903,6 +9903,63 @@ async function buildOverzicht(force){
   var workers = []; for(var wi = 0; wi < limit; wi++) workers.push(worker());
   await Promise.all(workers);
   var rows = OVZ_STATIONS.map(function(s){ return rowsByIcao[s.icao]; });
+
+  // A: OW3 SYNOP climate = same gsynres as OW1 (max/min/rain)
+  if(src === 'synop'){
+    try{
+      var parts = String(eff).split('-');
+      var gy = parseInt(parts[0],10), gmo = parseInt(parts[1],10), gd = parseInt(parts[2],10);
+      var US = {KATL:1,KMIA:1,KLGA:1,TJSJ:1};
+      await Promise.all(rows.map(async function(row){
+        if(!row || !row.wmo) return;
+        try{
+          var gurl = 'https://www.ogimet.com/cgi-bin/gsynres?lang=en&ord=REV&ndays=5&ano='+gy+'&mes='+String(gmo).padStart(2,'0')+'&day='+String(gd).padStart(2,'0')+'&hora=12&ind='+encodeURIComponent(row.wmo);
+          var gr = await fetchURL(gurl, 1);
+          if(!gr || !gr.text) return;
+          var g = null;
+          if(typeof owParseGsynresText === 'function'){
+            g = owParseGsynresText(gr.text, gy, gmo, gd);
+          }
+          if(!g){
+            // inline fallback parse
+            var plain = String(gr.text).replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ');
+            var mm = String(gmo).padStart(2,'0'), dd = String(gd).padStart(2,'0');
+            var gm = plain.match(new RegExp(mm+'/'+dd+'\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)(.{0,180})'));
+            if(gm){
+              var gtmax=parseFloat(gm[1]), gtmin=parseFloat(gm[2]);
+              if(isFinite(gtmax)&&isFinite(gtmin)){
+                if(gtmin>gtmax){ var tx=gtmax; gtmax=gtmin; gtmin=tx; }
+                var tokens=(gm[3]||'').trim().split(/\s+/), grr=null;
+                for(var ti=0;ti<tokens.length;ti++){
+                  var tn=parseFloat(tokens[ti]);
+                  if(isFinite(tn)&&tn>=700&&tn<=1050){
+                    if(ti+1<tokens.length){
+                      var p=tokens[ti+1];
+                      if(/^(Tr|T|tr|trace)$/i.test(p)) grr=0;
+                      else if(/^(----|\/\/\/)/.test(p)) grr=null;
+                      else { var pn=parseFloat(p); if(isFinite(pn)&&pn>=0&&pn<500) grr=pn; }
+                    }
+                    break;
+                  }
+                }
+                g={tmax:gtmax,tmin:gtmin,rr:grr};
+              }
+            }
+          }
+          if(!g) return;
+          function ornd(n){ if(n==null||!isFinite(n)) return null; var x=Number(n); return (x-Math.floor(x))>=0.5?Math.ceil(x):Math.floor(x); }
+          // Always apply gsynres max/min so OW3 matches OW1 table
+          if(isFinite(g.tmax)){ row.tmax=ornd(g.tmax); row.tsrc='S'; }
+          if(isFinite(g.tmin)){ row.tmin=ornd(g.tmin); row.tsrc='S'; }
+          if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
+            row.precip = Math.round(g.rr*10)/10;
+            row.psrc = 'S';
+          }
+        }catch(e){}
+      }));
+    }catch(e){}
+  }
+
   // Cache altijd bijwerken (sleutel is per bron, dus nooit fout), maar alleen
   // tekenen als dit nog steeds de nieuwste run is.
   var diag = '';
@@ -9951,7 +10008,7 @@ function renderOvzTable(rows, eff, src){
   var g2 = rows.filter(function(r){ return r.g === 2; }).map(trow).join('');
   var footText = src === 'openmeteo'
     ? 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>o</b> = Open-Meteo · LET OP: dit zijn hele-kalenderdag min/max/som (UTC), geen uurwaarneming zoals bij SYNOP/METAR · Weertype + neerslag: vandaag (UTC) · Tmax: gisteren (UTC) · Tmin: vandaag (UTC) · Temperaturen half-up afgerond.'
-    : 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>' + (src === 'metar' ? 'm' : 's') + '</b> = ' + (src === 'metar' ? 'METAR' : 'SYNOP (Ogimet)') + ' — geen onderlinge fallback naar een andere bron · Weertype + 24-uurs neerslag: vandaag 12Z · Tmax: gisteren 18Z · Tmin: vandaag 06Z (backup 00Z) · TNCE + EHAM: temperaturen 06Z–12Z vandaag · Temperaturen half-up afgerond.';
+    : 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>' + (src === 'metar' ? 'm' : 's') + '</b> = ' + (src === 'metar' ? 'METAR' : 'SYNOP (Ogimet)') + ' — Weertype: SYNOP 12Z · Max/min/neerslag: zelfde gsynres als OW1 · US: section-3 temps 11:5x · Temperaturen half-up afgerond.';
   host.innerHTML =
     '<div class="ovz-card">' +
       '<div class="ovz-hd"><span class="ovz-ttl">OVERZICHT WEERSGESTELDHEID</span><span class="ovz-code">Code: QF-OBS-OW · V 1.0</span></div>' +

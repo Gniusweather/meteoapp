@@ -6730,6 +6730,13 @@ if(out&&out.ok&&out.text&&out.text.indexOf('78988')>=0) return out.text;
 }catch(e){}
 return '';
 }
+// NOAA Tgftp SYNOP bulletin for Curaçao (SMCA01 TNCC). Was called but never defined → fetchTgftp78988 always threw.
+async function ovzFetchTgftpSmca(){
+try{
+const out=await fetchRetry('https://tgftp.nws.noaa.gov/data/raw/sm/smca01.tncc..txt',2);
+return (out&&out.ok&&out.text)?out.text:'';
+}catch(e){ return ''; }
+}
 async function fetchTgftp78988(){
 try{
 const parts=[];
@@ -7072,10 +7079,18 @@ days[k]=days[k]||[];
 try{
 const p=parseSynopBulletin(msg.includes('AAXX')?msg:('AAXX 00004\n'+msg));
 const r=p&&p.reports&&p.reports[0];
-if(r) days[k].push(r);
+if(r){
+// hardened decode (Section 1 only) for the weather of this observation
+try{
+const dec=owDecode(msg.includes('AAXX')?msg:('AAXX 00004\n'+msg));
+r._ts=meta.date.getTime(); r._hh=meta.date.getUTCHours();
+r._wwD=dec?dec.ww:null; r._W1=dec?dec.W1:null; r._W2=dec?dec.W2:null; r._ND=dec?dec.N:null;
+}catch(e){ r._ts=meta.date.getTime(); r._hh=meta.date.getUTCHours(); }
+days[k].push(r);
+}
 }catch(e){}
 });
-let html='<table class="sum-tbl"><thead><tr><th>Local date</th><th>Obs</th><th>T avg</th><th>Tmax</th><th>Tmin</th><th>Vis</th><th>Wind</th><th>QNH</th><th>Rain</th><th>7 ww W1W2</th></tr></thead><tbody>';
+let html='<table class="sum-tbl"><thead><tr><th>Local date</th><th>Obs</th><th>T avg</th><th>Tmax</th><th>Tmin</th><th>Vis</th><th>Wind</th><th>QNH</th><th>Rain</th><th>Hourly weather (UTC): 7wwW1W2</th></tr></thead><tbody>';
 const keys=Object.keys(days).sort();
 const monthVals={T:[],Tmax:[],Tmin:[],vis:[],wind:[],pmsl:[],rain:[]};
 keys.forEach(function(k){
@@ -7094,15 +7109,21 @@ if(V!=null) monthVals.vis.push(V);
 if(W!=null) monthVals.wind.push(W);
 if(P!=null) monthVals.pmsl.push(P);
 if(R!=null) monthVals.rain.push(R);
-const withWw=rs.filter(function(r){return r.ww!=null&&r.ww!==''&&r.ww!=='//';});
-const wx=withWw.length?withWw[Math.floor(withWw.length/2)]:null;
-let g7='—', g7txt='';
-if(wx){
-const ww=String(wx.ww).padStart(2,'0');
-g7='7'+ww+(wx.W1||'/')+(wx.W2||'/');
-try{g7txt=(ovzWwNL(parseInt(ww,10))||ovzWawaNL(parseInt(ww,10))||'');}catch(e){}
-}
-html+='<tr><td>'+k+'</td><td>'+rs.length+'</td><td>'+(T??'—')+'</td><td>'+(Tx??'—')+'</td><td>'+(Tn??'—')+'</td><td>'+(V!=null?V+' km':'—')+'</td><td>'+(W??'—')+'</td><td>'+(P??'—')+'</td><td>'+(R??'—')+'</td><td class="sum-g7">'+g7+(g7txt?' '+g7txt:'')+'</td></tr>';
+// every observation of the day (all hours), oldest first: HHZ 7wwW1W2 weather text
+const hourly=rs.filter(function(r){return r._ts!=null;}).sort(function(a,b){return a._ts-b._ts;});
+const seenTs={};
+const lines=[];
+hourly.forEach(function(r){
+if(seenTs[r._ts]) return; seenTs[r._ts]=1;
+const wwRaw=(r._wwD!=null&&r._wwD!=='')?r._wwD:r.ww;
+const wn=parseInt(wwRaw,10);
+const code=isNaN(wn)?'7////':('7'+String(wn).padStart(2,'0')+(r._W1||r.W1||'/')+(r._W2||r.W2||'/'));
+let txt='';
+try{ txt=owWeertype(r._ND!=null?r._ND:r.N, isNaN(wn)?null:wn)||''; }catch(e){}
+lines.push('<span style="white-space:nowrap">'+String(r._hh).padStart(2,'0')+'Z '+escHtml(code)+(txt?' '+escHtml(txt):'')+'</span>');
+});
+const g7=lines.length?lines.join('<br>'):'—', g7txt='';
+html+='<tr><td>'+k+'</td><td>'+rs.length+'</td><td>'+(T??'—')+'</td><td>'+(Tx??'—')+'</td><td>'+(Tn??'—')+'</td><td>'+(V!=null?V+' km':'—')+'</td><td>'+(W??'—')+'</td><td>'+(P??'—')+'</td><td>'+(R??'—')+'</td><td class="sum-g7" style="text-align:left;line-height:1.35">'+g7+'</td></tr>';
 });
 html+='<tr><td><b>Month avg</b></td><td></td><td><b>'+(pickNum(monthVals.T)??'—')+'</b></td><td><b>'+(pickNum(monthVals.Tmax)??'—')+'</b></td><td><b>'+(pickNum(monthVals.Tmin)??'—')+'</b></td><td><b>'+(pickNum(monthVals.vis)!=null?pickNum(monthVals.vis)+' km':'—')+'</b></td><td><b>'+(pickNum(monthVals.wind)??'—')+'</b></td><td><b>'+(pickNum(monthVals.pmsl)??'—')+'</b></td><td><b>'+(pickNum(monthVals.rain)??'—')+'</b></td><td></td></tr>';
 html+='</tbody></table>';
@@ -7621,7 +7642,6 @@ if(m){
 const n=parseInt(m[1],10);
 if(!isNaN(n)){
 if(n>=9998) p24=0;
-else if(n>=9900) p24=(n-9900)/10;
 else p24=n/10;
 }
 }
@@ -7748,6 +7768,43 @@ async function owFetchGsynresForce(ind, y, mo, d){
   _gsynCache[ck]=res;
   return res;
 }
+async function owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key){
+  const hard=[['MUHA','78224'],['SVVA','80472']];
+  const emp=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
+  let any=false;
+  for(let hi=0;hi<hard.length;hi++){
+    const icao=hard[hi][0], ind=hard[hi][1];
+    const mi=OW_STATIONS.findIndex(function(st){return st.icao===icao;});
+    if(mi<0) continue;
+    const row=rows[mi];
+    if(!row||row.sep) continue;
+    let g=await owFetchGsynresForce(ind, y, mo, d);
+    if(!g){
+      try{ const lg=JSON.parse(localStorage.getItem('meteo_gsynLast_'+icao)||'null'); if(lg&&isFinite(lg.tmax)&&lg.day===y+'-'+mo+'-'+d) g=lg; }catch(e){}
+    }
+    if(!g) continue;
+    any=true;
+    const prim=(icao==='SVVA'); // Valencia: gsynres primary
+    if((prim||emp(row.tmax))&&isFinite(g.tmax)) row.tmax=owRound(g.tmax);
+    if((prim||emp(row.tmin))&&isFinite(g.tmin)) row.tmin=owRound(g.tmin);
+    if((prim||emp(row.tmax2))&&isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
+    if((prim||emp(row.tmin2))&&isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
+    if(g.rr!=null&&isFinite(g.rr)&&g.rr>=0&&g.rr<=400){
+      const rr=(Math.round(g.rr*10)/10).toFixed(1);
+      row.rr=rr; row.rr2=rr; // gsynres Prec is the authoritative daily total
+    }
+    try{ localStorage.setItem('meteo_gsynLast_'+icao, JSON.stringify({tmax:g.tmax,tmin:g.tmin,rr:g.rr,day:y+'-'+mo+'-'+d,at:Date.now()})); }catch(e){}
+  }
+  if(any){
+    try{
+      owWriteKeep(key, rows);
+      owRender(rows, fd, true);
+      owRender(rows, fd, true, 'ow2-table-host', 'wx2');
+    }catch(e){}
+  }
+  return any;
+}
+
 async function owFetchGsynres(ind, y, mo, d){
   const ck=String(ind)+'|'+y+'-'+mo+'-'+d;
   if(_gsynCache[ck]) return _gsynCache[ck];
@@ -7934,7 +7991,6 @@ function owParseR24(raw){
   if(m){
     const n=parseInt(m[1],10);
     if(!isNaN(n)&&n<9998){
-      if(n>=9900) return (n-9900)/10;
       const mm=n/10;
       if(mm>=0 && mm<=400) return mm;
     }
@@ -8099,26 +8155,31 @@ function owDecode(repText){
   else if(r.Tmin===0) r.Tmin=null;
   try{
     const toks=String(repText).replace(/=/g,' ').split(/\s+/).filter(Boolean);
-    let stn=r.iiiii||null, passedStn=false, irixDone=false;
+    let stn=r.iiiii||null, passedStn=false, irixDone=false, nDone=false, wwDone=false;
     for(let i=0;i<toks.length;i++){
       const t=toks[i];
-      if(!/^\d{5}$/.test(t)) continue;
+      if(t==='333'||t==='222'||t==='444'||t==='555') break;   // Section 1 only: never read section-3 groups (7R24, 8NsChshs, …) as ww/N
+      if(!/^\d{5}$/.test(t) && !/^[78][\d\/]{4}$/.test(t)) continue;
       if(stn && t===String(stn)){ passedStn=true; continue; }
       if(!stn && i===0){ stn=t; passedStn=true; continue; }
       if(passedStn && !irixDone){ irixDone=true; continue; }
-      if(passedStn && irixDone && (r.N==null||r.N==='/') && /^[0-8]\d{4}$/.test(t)){
-        const dd=parseInt(t.slice(1,3),10);
-        if(dd<=36||dd===0||dd===99) r.N=t[0];
+      // Nddff is the group right after iRiXhVV — only that one may give N
+      if(passedStn && irixDone && !nDone){
+        nDone=true;
+        if((r.N==null||r.N==='/') && /^[0-8]\d{4}$/.test(t)) r.N=t[0];
+        continue;
       }
-      if(/^7[\d\/]{4}$/.test(t)){
+      // first 7wwW1W2 of Section 1 is present/past weather
+      if(!wwDone && /^7[\d\/]{4}$/.test(t)){
+        wwDone=true;
         const w=parseInt(t.slice(1,3).replace(/\D/g,''),10);
-        if(!isNaN(w) && (r.ww==null||r.ww===''||parseInt(r.ww,10)<10||true)) r.ww=String(w).padStart(2,'0');
+        if(!isNaN(w)) r.ww=String(w).padStart(2,'0');
       }
     }
   }catch(e){}
   if(r._r24==null){
     try{
-      const m6=String(repText).match(/\b6(\d{3})(\d)\b/);
+      const m6=String(repText).match(/\b6(\d{3})4\b/); // tR=4 → 24 h only (tR 1/2/3 are 6/12/18 h amounts)
       if(m6){
         const rr=parseInt(m6[1],10);
         if(!isNaN(rr)&&rr<990) r._r24=rr/10;
@@ -8221,10 +8282,20 @@ function ow2BuildWxTemplate(){
   const host=document.getElementById('ow2-wx-chips');
   if(!host||host.getAttribute('data-built')==='1') return;
   host.innerHTML='';
+  // ww code(s) per written weather type — shown as a small prefix only; double-click copies the text alone
+  const WWNUM={'nevel':'10','laaghangende mist':'11-12','mist':'42-49','mist op afstand':'40','mistbank':'41',
+    'neerslag op afstand':'14-16','motregen':'50-55','regen':'60-65','regen en motregen':'58-59','motregen met ijzel':'56-57',
+    'regenbui':'80-82','sneeuwbui':'85-86','hagelbui':'87-90','sneeuw':'70-75','regen en sneeuw':'68-69',
+    'onweer':'17/95/97','weerlicht':'13','stofstorm':'30-35','driftsneeuw':'36-39','windhoos':'19',
+    'bewolkt na motregen':'20','bewolkt na regen':'21','bewolkt na regenbui':'25','bewolkt na onweer':'29','bewolkt na mist':'28'};
   owWxTemplateList().forEach(function(txt){
     const sp=document.createElement('span');
     sp.className='ow2-wx-chip';
-    sp.textContent=txt;
+    if(WWNUM[txt]){
+      const nb=document.createElement('b'); nb.textContent=WWNUM[txt]; nb.style.cssText='color:#1b7cff;margin-right:5px;font-weight:700;';
+      sp.appendChild(nb);
+    }
+    sp.appendChild(document.createTextNode(txt));
     sp.setAttribute('data-copy', txt);
     sp.title='Dubbelklik om te kopiëren';
     sp.addEventListener('dblclick', function(ev){
@@ -8269,7 +8340,8 @@ function owRowFilledOw(row){
 }
 function owRowFilledOw2(row){
   if(!row||row.sep) return true;
-  return !!(row.wx2) && row.tmax2!==''&&row.tmax2!=null && row.tmin2!==''&&row.tmin2!=null && row.rr2!==''&&row.rr2!=null;
+  const ph=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='--.--'; };
+  return !!(row.wx2) && !ph(row.tmax2) && !ph(row.tmin2) && !ph(row.rr2);
 }
 function owRowNeedsSynop(row){
   return !owRowFilledOw(row) || !owRowFilledOw2(row);
@@ -8473,15 +8545,6 @@ async function owLoad(force, emptyOnly){
     const d18=r18?owDecode(r18.rep):null;
     const d00=r00?owDecode(r00.rep):null;
     const d06=r06?owDecode(r06.rep):null;
-    // B: if 12Z N missing (/), scan same-day reports for a valid N (TNCE/SVVA auto often omit N)
-    if(d12 && (d12.N==null||d12.N===''||d12.N==='/')){
-      const dayReps=(parsed||[]).filter(function(r){return r.y===y&&r.mo===mo&&r.d===d;})
-        .sort(function(a,b){return Math.abs((a.h||0)-12)-Math.abs((b.h||0)-12);});
-      for(let ri=0;ri<dayReps.length;ri++){
-        const dd=owDecode(dayReps[ri].rep);
-        if(dd&&dd.N!=null&&dd.N!==''&&dd.N!=='/'){ d12.N=dd.N; break; }
-      }
-    }
     const row=rows[idx];
     if(d12){
       // Present ww (e.g. 10 nevel, 60 regen) always wins over saved cloud-only text
@@ -8524,9 +8587,9 @@ async function owLoad(force, emptyOnly){
     // wwOnly (tab empty-only on complete rows): weertype already updated; skip synop climate
     if(!wwOnly){
       // a cell from a fallback hour (17Z/05Z) is replaced once the 12Z report carries the value
-      if(tmax!=null && (force || row.tmax==null||row.tmax===''||row.tmax==='—.—'||(row.tmaxFb&&!tmaxFb))){ row.tmax=owRound(tmax); row.tmaxFb=tmaxFb; if(row.tmaxFb==='') row.tmax2=owRound(tmax); }
-      if(tmin!=null && (force || row.tmin==null||row.tmin===''||row.tmin==='—.—'||(row.tminFb&&!tminFb))){ row.tmin=owRound(tmin); row.tminFb=tminFb; if(row.tminFb==='') row.tmin2=owRound(tmin); }
-      if(rr!=null && (force || row.rr==null||row.rr===''||row.rr==='—.—'||row.rr==='--.--')) row.rr=(Math.round(rr*10)/10).toFixed(1);
+      if(tmax!=null && ((force&&!emptyOnly) || row.tmax==null||row.tmax===''||row.tmax==='—.—'||(row.tmaxFb&&!tmaxFb))){ row.tmax=owRound(tmax); row.tmaxFb=tmaxFb; if(row.tmaxFb==='') row.tmax2=owRound(tmax); }
+      if(tmin!=null && ((force&&!emptyOnly) || row.tmin==null||row.tmin===''||row.tmin==='—.—'||(row.tminFb&&!tminFb))){ row.tmin=owRound(tmin); row.tminFb=tminFb; if(row.tminFb==='') row.tmin2=owRound(tmin); }
+      if(rr!=null && ((force&&!emptyOnly) || row.rr==null||row.rr===''||row.rr==='—.—'||row.rr==='--.--')) row.rr=(Math.round(rr*10)/10).toFixed(1);
     }
     // OW2 climate from synop (skip when wwOnly)
     if(!wwOnly){
@@ -8577,20 +8640,15 @@ async function owLoad(force, emptyOnly){
           }catch(e){}
         }
         if(!g) return;
-        // A+C: gsynres daily max/min/rain match paper form for most stations.
-        // US (KATL/KMIA/KLGA/TJSJ): keep SYNOP section-3 temps (11:5x); gsyn only fills gaps.
-        // Non-US: gsynres overwrites temps + rain (incl. 0.0).
+        // SYNOP section-3 temps win; gsynres fills gaps + sets rain (incl. 0.0 / Tr)
         const rrE=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
-        const isUS=['KATL','KMIA','KLGA','TJSJ'].indexOf(row.icao)>=0;
-        if(isFinite(g.tmax)){
-          if(!isUS || rrE(row.tmax)) row.tmax=owRound(g.tmax);
-          if(!isUS || rrE(row.tmax2)) row.tmax2=owRound(g.tmax);
-        }
-        if(isFinite(g.tmin)){
-          if(!isUS || rrE(row.tmin)) row.tmin=owRound(g.tmin);
-          if(!isUS || rrE(row.tmin2)) row.tmin2=owRound(g.tmin);
-        }
+        const prim=(icao==='SVVA'); // Valencia: gsynres is the primary source (overrides SYNOP)
+        if((prim||rrE(row.tmax)) && isFinite(g.tmax)){ row.tmax=owRound(g.tmax); }
+        if((prim||rrE(row.tmin)) && isFinite(g.tmin)){ row.tmin=owRound(g.tmin); }
+        if((prim||rrE(row.tmax2)) && isFinite(g.tmax)){ row.tmax2=owRound(g.tmax); }
+        if((prim||rrE(row.tmin2)) && isFinite(g.tmin)){ row.tmin2=owRound(g.tmin); }
         if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
+          // gsynres Prec is authoritative daily total (incl. 0.0) — overwrite short-period junk
           const rr=(Math.round(g.rr*10)/10).toFixed(1);
           row.rr=rr; row.rr2=rr;
         }
@@ -9574,57 +9632,6 @@ async function ovzFetchSynop(wmo, icao){
   }
   out.wt = w12;
   out.precip = p12 != null ? p12 : (pSeen6 ? pSum6 : null);
-
-  // A: Align OW3 SYNOP climate with OW1 — gsynres daily Max/Min/Prec
-  // US keep section-3 temps; non-US gsynres overwrites when present
-  try{
-    var isUS = (icao==='KATL'||icao==='KMIA'||icao==='KLGA'||icao==='TJSJ');
-    var now = new Date();
-    var y = now.getUTCFullYear(), mo = now.getUTCMonth()+1, d = now.getUTCDate();
-    var hh = now.getUTCHours();
-    // form day: before 12:30 UTC still previous local form day (08:30 AST = 12:30 UTC)
-    if(hh*60+now.getUTCMinutes() < 12*60+30){
-      var pd = new Date(Date.UTC(y,mo-1,d-1));
-      y=pd.getUTCFullYear(); mo=pd.getUTCMonth()+1; d=pd.getUTCDate();
-    }
-    var gurl = 'https://www.ogimet.com/cgi-bin/gsynres?lang=en&ord=REV&ndays=5&ano='+y+'&mes='+String(mo).padStart(2,'0')+'&day='+String(d).padStart(2,'0')+'&hora=12&ind='+encodeURIComponent(wmo);
-    var gr = await fetchURL(gurl, 1);
-    if(gr && gr.text){
-      var plain = String(gr.text).replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ');
-      var mm = String(mo).padStart(2,'0'), dd = String(d).padStart(2,'0');
-      var gm = plain.match(new RegExp(mm+'/'+dd+'\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)(.{0,180})'));
-      if(gm){
-        var gtmax = parseFloat(gm[1]), gtmin = parseFloat(gm[2]);
-        if(isFinite(gtmax) && isFinite(gtmin)){
-          if(gtmin > gtmax){ var tx=gtmax; gtmax=gtmin; gtmin=tx; }
-          var tokens = (gm[3]||'').trim().split(/\s+/);
-          var grr = null;
-          for(var ti=0;ti<tokens.length;ti++){
-            var tn = parseFloat(tokens[ti]);
-            if(isFinite(tn) && tn>=700 && tn<=1050){
-              if(ti+1<tokens.length){
-                var p = tokens[ti+1];
-                if(/^(Tr|T|tr|trace)$/i.test(p)) grr = 0;
-                else if(/^(----|\/\/\/)/.test(p)) grr = null;
-                else { var pn=parseFloat(p); if(isFinite(pn)&&pn>=0&&pn<500) grr=pn; }
-              }
-              break;
-            }
-          }
-          function ornd(n){ if(n==null||!isFinite(n)) return null; var x=Number(n); return (x-Math.floor(x))>=0.5?Math.ceil(x):Math.floor(x); }
-          if(!isUS){
-            if(isFinite(gtmax)) out.tmax = ornd(gtmax);
-            if(isFinite(gtmin)) out.tmin = ornd(gtmin);
-          } else {
-            if(out.tmax==null && isFinite(gtmax)) out.tmax = ornd(gtmax);
-            if(out.tmin==null && isFinite(gtmin)) out.tmin = ornd(gtmin);
-          }
-          if(grr!=null && isFinite(grr) && grr>=0 && grr<=400) out.precip = Math.round(grr*10)/10;
-        }
-      }
-    }
-  }catch(e){}
-
   if(out.tmax == null && out.tmin == null && out.wt == null && out.precip == null) return null;
   return out;
 }
@@ -9909,7 +9916,6 @@ async function buildOverzicht(force){
     try{
       var parts = String(eff).split('-');
       var gy = parseInt(parts[0],10), gmo = parseInt(parts[1],10), gd = parseInt(parts[2],10);
-      var US = {KATL:1,KMIA:1,KLGA:1,TJSJ:1};
       await Promise.all(rows.map(async function(row){
         if(!row || !row.wmo) return;
         try{
@@ -9921,7 +9927,6 @@ async function buildOverzicht(force){
             g = owParseGsynresText(gr.text, gy, gmo, gd);
           }
           if(!g){
-            // inline fallback parse
             var plain = String(gr.text).replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/\s+/g,' ');
             var mm = String(gmo).padStart(2,'0'), dd = String(gd).padStart(2,'0');
             var gm = plain.match(new RegExp(mm+'/'+dd+'\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)(.{0,180})'));
@@ -9948,7 +9953,6 @@ async function buildOverzicht(force){
           }
           if(!g) return;
           function ornd(n){ if(n==null||!isFinite(n)) return null; var x=Number(n); return (x-Math.floor(x))>=0.5?Math.ceil(x):Math.floor(x); }
-          // Always apply gsynres max/min so OW3 matches OW1 table
           if(isFinite(g.tmax)){ row.tmax=ornd(g.tmax); row.tsrc='S'; }
           if(isFinite(g.tmin)){ row.tmin=ornd(g.tmin); row.tsrc='S'; }
           if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
@@ -9981,7 +9985,7 @@ async function buildOverzicht(force){
   }
   if(myRun !== __ovzRunId) return;          // alleen de nieuwste run mag tekenen
   renderOvzTable(rows, eff, src);
-  if(st) st.textContent = 'Gevuld (' + srcLabel + ') · ' + eff + diag;
+  if(st) st.textContent = (ovzHasData(rows) ? 'Gevuld (' : 'Geen data (') + srcLabel + ') · ' + eff + diag;
 }
 
 function renderOvzTable(rows, eff, src){
@@ -10008,7 +10012,7 @@ function renderOvzTable(rows, eff, src){
   var g2 = rows.filter(function(r){ return r.g === 2; }).map(trow).join('');
   var footText = src === 'openmeteo'
     ? 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>o</b> = Open-Meteo · LET OP: dit zijn hele-kalenderdag min/max/som (UTC), geen uurwaarneming zoals bij SYNOP/METAR · Weertype + neerslag: vandaag (UTC) · Tmax: gisteren (UTC) · Tmin: vandaag (UTC) · Temperaturen half-up afgerond.'
-    : 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>' + (src === 'metar' ? 'm' : 's') + '</b> = ' + (src === 'metar' ? 'METAR' : 'SYNOP (Ogimet)') + ' — Weertype: SYNOP 12Z · Max/min/neerslag: zelfde gsynres als OW1 · US: section-3 temps 11:5x · Temperaturen half-up afgerond.';
+    : 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>' + (src === 'metar' ? 'm' : 's') + '</b> = ' + (src === 'metar' ? 'METAR' : 'SYNOP (Ogimet)') + ' — Weertype: SYNOP 12Z · Max/min/neerslag: zelfde gsynres als OW1 · Temperaturen half-up afgerond.';
   host.innerHTML =
     '<div class="ovz-card">' +
       '<div class="ovz-hd"><span class="ovz-ttl">OVERZICHT WEERSGESTELDHEID</span><span class="ovz-code">Code: QF-OBS-OW · V 1.0</span></div>' +
@@ -10066,10 +10070,12 @@ function ovzSyncButtons(){
 }
 function ovzIsStale(){
   try{
-    var c = JSON.parse(localStorage.getItem('rwc-ovz-v6-' + ovzGetSource()) || 'null');
+    var c = JSON.parse(localStorage.getItem('rwc-ovz-v8-' + ovzGetSource()) || 'null');
     return !c || c.date !== ovzEffDate() || c.complete === false || !ovzHasData(c.rows);
   }catch(e){ return true; }
 }
+window.ovzWwNL = ovzWwNL;
+window.ovzWawaNL = ovzWawaNL;
 window.ow3Open = function(){
   ovzSyncButtons();
   if(!__ovzInit){ __ovzInit = true; buildOverzicht(); }

@@ -7784,11 +7784,11 @@ async function owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key){
     }
     if(!g) continue;
     any=true;
-    const prim=(icao==='SVVA'); // Valencia: gsynres primary
-    if((prim||emp(row.tmax))&&isFinite(g.tmax)) row.tmax=owRound(g.tmax);
-    if((prim||emp(row.tmin))&&isFinite(g.tmin)) row.tmin=owRound(g.tmin);
-    if((prim||emp(row.tmax2))&&isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
-    if((prim||emp(row.tmin2))&&isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
+    const isUS2=['KATL','KMIA','KLGA','TJSJ'].indexOf(icao)>=0;
+    if(isFinite(g.tmax)&&(!isUS2||emp(row.tmax))) row.tmax=owRound(g.tmax);
+    if(isFinite(g.tmin)&&(!isUS2||emp(row.tmin))) row.tmin=owRound(g.tmin);
+    if(isFinite(g.tmax)&&(!isUS2||emp(row.tmax2))) row.tmax2=owRound(g.tmax);
+    if(isFinite(g.tmin)&&(!isUS2||emp(row.tmin2))) row.tmin2=owRound(g.tmin);
     if(g.rr!=null&&isFinite(g.rr)&&g.rr>=0&&g.rr<=400){
       const rr=(Math.round(g.rr*10)/10).toFixed(1);
       row.rr=rr; row.rr2=rr; // gsynres Prec is the authoritative daily total
@@ -8062,7 +8062,12 @@ async function owGet(url){
     try{
       const o=await fetchRetry(tries[ti],1);
       if(o&&o.ok&&o.text&&o.text.length>40&&!looksLikeFetchError(o.text)){
-        _owGetCache[url]=o.text; return o.text;
+        _owGetCache[url]=o.text;
+        try{
+          const keys=Object.keys(_owGetCache);
+          if(keys.length>60){ for(let ki=0;ki<keys.length-50;ki++) delete _owGetCache[keys[ki]]; }
+        }catch(e){}
+        return o.text;
       }
     }catch(e){}
   }
@@ -8591,6 +8596,12 @@ async function owLoad(force, emptyOnly){
       if(tmin!=null && ((force&&!emptyOnly) || row.tmin==null||row.tmin===''||row.tmin==='—.—'||(row.tminFb&&!tminFb))){ row.tmin=owRound(tmin); row.tminFb=tminFb; if(row.tminFb==='') row.tmin2=owRound(tmin); }
       if(rr!=null && ((force&&!emptyOnly) || row.rr==null||row.rr===''||row.rr==='—.—'||row.rr==='--.--')) row.rr=(Math.round(rr*10)/10).toFixed(1);
     }
+    // D: Paramaribo — form shows "niet ontvangen" when no 12Z SYNOP for form day
+    if(!r12 && stn.icao==='SMJP' && force && !emptyOnly){
+      row.wx=''; row.wx2='';
+      row.tmax=null; row.tmin=null; row.rr=null;
+      row.tmax2=null; row.tmin2=null; row.rr2=null;
+    }
     // OW2 climate from synop (skip when wwOnly)
     if(!wwOnly){
       if((row.tmax2==null||row.tmax2==='') && tmax!=null) row.tmax2=owRound(tmax);
@@ -8611,9 +8622,9 @@ async function owLoad(force, emptyOnly){
   };
   try{
     const gsynList=Object.keys(GSYN);
-    // Batch of 4 to reduce proxy throttle
-    for(let gi=0;gi<gsynList.length;gi+=4){
-      const batch=gsynList.slice(gi,gi+4);
+    // Batch of 6 — balance speed vs Ogimet throttle
+    for(let gi=0;gi<gsynList.length;gi+=6){
+      const batch=gsynList.slice(gi,gi+6);
       await Promise.all(batch.map(async function(icao){
         const mi=OW_STATIONS.findIndex(function(st){return st.icao===icao;});
         if(mi<0) return;
@@ -8642,11 +8653,12 @@ async function owLoad(force, emptyOnly){
         if(!g) return;
         // SYNOP section-3 temps win; gsynres fills gaps + sets rain (incl. 0.0 / Tr)
         const rrE=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
-        const prim=(icao==='SVVA'); // Valencia: gsynres is the primary source (overrides SYNOP)
-        if((prim||rrE(row.tmax)) && isFinite(g.tmax)){ row.tmax=owRound(g.tmax); }
-        if((prim||rrE(row.tmin)) && isFinite(g.tmin)){ row.tmin=owRound(g.tmin); }
-        if((prim||rrE(row.tmax2)) && isFinite(g.tmax)){ row.tmax2=owRound(g.tmax); }
-        if((prim||rrE(row.tmin2)) && isFinite(g.tmin)){ row.tmin2=owRound(g.tmin); }
+        // Non-US: gsynres daily max/min match paper form; US keep section-3 if already set
+        const isUS=['KATL','KMIA','KLGA','TJSJ'].indexOf(icao)>=0;
+        if(isFinite(g.tmax) && (!isUS || rrE(row.tmax))){ row.tmax=owRound(g.tmax); }
+        if(isFinite(g.tmin) && (!isUS || rrE(row.tmin))){ row.tmin=owRound(g.tmin); }
+        if(isFinite(g.tmax) && (!isUS || rrE(row.tmax2))){ row.tmax2=owRound(g.tmax); }
+        if(isFinite(g.tmin) && (!isUS || rrE(row.tmin2))){ row.tmin2=owRound(g.tmin); }
         if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
           // gsynres Prec is authoritative daily total (incl. 0.0) — overwrite short-period junk
           const rr=(Math.round(g.rr*10)/10).toFixed(1);
@@ -8891,8 +8903,8 @@ renderMetar('TNCC',`TNCC ${t} 12020G30KT 9999 SCT022 29/25 Q1012`);
 }
 })();
 // Longer intervals = less background work on mobile
-setInterval(function(){refreshAllMetars(false);}, METAR_MS);
-setInterval(function(){updateVis();}, VIS_MS);
+setInterval(function(){ if(!document.hidden) refreshAllMetars(false); }, METAR_MS);
+setInterval(function(){ if(!document.hidden) updateVis(); }, VIS_MS);
 try{startPressureBackground();}catch(e){}
 })();
 </script>

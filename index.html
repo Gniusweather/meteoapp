@@ -7680,7 +7680,7 @@ const OW_STATIONS=[
   {name:'Paramaribo',wmo:['81225'],icao:'SMJP'},
   {name:'Port of Spain',wmo:['78970'],icao:'TTPP'},
   {name:'San Juan',wmo:['78526'],icao:'TJSJ'},
-  {name:'Santo Domingo',wmo:['78486'],icao:'MDSD'},
+  {name:'Santo Domingo',wmo:['78485'],icao:'MDSD'},
   {name:'Valencia',wmo:['80472'],icao:'SVVA'}
 ];
 const OW_COORDS={
@@ -8353,7 +8353,7 @@ function owRowNeedsSynop(row){
 }
 function owReadKeep(key){
   try{
-    const j=JSON.parse(localStorage.getItem('meteo_owKeep_'+key)||'null');
+    const j=JSON.parse(localStorage.getItem('meteo_owKeep_v2_'+key)||'null');
     if(j&&j.key===key&&Array.isArray(j.rows)) return j.rows;
   }catch(e){}
   if(window.owKeep&&window.owKeep.key===key&&Array.isArray(window.owKeep.rows)) return window.owKeep.rows;
@@ -8362,12 +8362,12 @@ function owReadKeep(key){
 function owWriteKeep(key, rows){
   const copy=(rows||[]).map(function(r){return Object.assign({}, r);});
   window.owKeep={key:key, rows:copy};
-  try{ localStorage.setItem('meteo_owKeep_'+key, JSON.stringify({key:key, rows:copy, at:Date.now()})); }catch(e){}
+  try{ localStorage.setItem('meteo_owKeep_v2_'+key, JSON.stringify({key:key, rows:copy, at:Date.now()})); }catch(e){}
   try{ // prune saved days older than 7 days
     const old=[];
     for(let i=0;i<localStorage.length;i++){
       const k=localStorage.key(i);
-      if(k&&k.indexOf('meteo_owKeep_')===0&&k!=='meteo_owKeep_'+key){
+      if(k&&k.indexOf('meteo_owKeep_v2_')===0&&k!=='meteo_owKeep_v2_'+key){
         try{ const j=JSON.parse(localStorage.getItem(k)||'null'); if(!j||!j.at||Date.now()-j.at>7*86400e3) old.push(k); }catch(e){ old.push(k); }
       }
     }
@@ -8581,7 +8581,7 @@ async function owLoad(force, emptyOnly){
     // D: prefer section-3 climate from main synop when present
     if(d12&&d12.Tmax!=null) tmax=d12.Tmax;
     else if(d18&&d18.Tmax!=null){ tmax=d18.Tmax; if(us) tmaxFb=String(r18.h).padStart(2,'0')+':'+String(r18.mi).padStart(2,'0')+'Z'; }
-    const autoMin=['TNCB','EHAM','TNCE'].includes(stn.icao);
+    const autoMin=['TNCB','TNCE'].includes(stn.icao); // EHAM: use gsynres daily min (paper)
     if(autoMin){
       if(d06&&d06.Tmin!=null) tmin=d06.Tmin;
       else if(d12&&d12.Tmin!=null) tmin=d12.Tmin;
@@ -8618,7 +8618,7 @@ async function owLoad(force, emptyOnly){
     TNCA:'78982',TNCB:'78990',TNCC:'78988',TNCE:'78873',TNCM:'78866',
     EHAM:'06240',KATL:'72219',SKBO:'80222',MUHA:'78224',MKJP:'78397',
     KMIA:'72202',KLGA:'72503',SMJP:'81225',TTPP:'78970',TJSJ:'78526',
-    MDSD:'78486',SVVA:'80472'
+    MDSD:'78485',SVVA:'80472'
   };
   try{
     const gsynList=Object.keys(GSYN);
@@ -9347,7 +9347,7 @@ var OVZ_STATIONS = [
   {nm:'Paramaribo',     wmo:'81225', icao:'SMJP', lat: 5.45, lon:-55.19, g:2},
   {nm:'Port of Spain',  wmo:'78970', icao:'TTPP', lat:10.60, lon:-61.34, g:2},
   {nm:'San Juan',       wmo:'78526', icao:'TJSJ', lat:18.44, lon:-66.00, g:2},
-  {nm:'Santo Domingo',  wmo:'78486', icao:'MDSD', lat:18.43, lon:-69.67, g:2},
+  {nm:'Santo Domingo',  wmo:'78485', icao:'MDSD', lat:18.43, lon:-69.67, g:2},
   {nm:'Valencia',       wmo:'80472', icao:'SVVA', lat:10.15, lon:-67.93, g:2}
 ];
 
@@ -9866,6 +9866,19 @@ function ovzHasData(rows){
   return !!(rows && rows.some(function(r){ return r && (r.tmax != null || r.tmin != null || r.wt != null || r.precip != null); }));
 }
 
+function ovzNoMotregen(wt){
+  if(wt==null||wt==='') return wt;
+  var t=String(wt);
+  if(!/motregen/i.test(t)) return t;
+  // Drop motregen labels for OW3 form style
+  t=t.replace(/\s*en motregen/ig,'');
+  t=t.replace(/motregen met ijzel/ig,'IJzel');
+  t=t.replace(/bewolkt na motregen/ig,'Bewolkt');
+  t=t.replace(/\bmotregen\b/ig,'');
+  t=t.replace(/\s{2,}/g,' ').trim();
+  if(!t||t==='na'||/^met\s/i.test(t)) return 'Bewolkt';
+  return t.charAt(0).toUpperCase()+t.slice(1);
+}
 var __ovzRunId = 0;
 
 async function buildOverzicht(force){
@@ -9877,7 +9890,7 @@ async function buildOverzicht(force){
   document.querySelectorAll('[data-ovzsrc]').forEach(function(b){
     b.classList.toggle('active', b.dataset.ovzsrc === src);
   });
-  var cacheKey = 'rwc-ovz-v8-' + src; // aparte cache per bron: wisselen van tab mag nooit de vorige bron laten zien
+  var cacheKey = 'rwc-ovz-v10-' + src; // aparte cache per bron: wisselen van tab mag nooit de vorige bron laten zien
   var srcLabel = {synop:'SYNOP', metar:'METAR', openmeteo:'Open-Meteo'}[src];
   if(!force){
     try{
@@ -9913,7 +9926,7 @@ async function buildOverzicht(force){
     else if(src === 'metar') data = await ovzFetchMetars(s.icao, force);
     else if(src === 'openmeteo') data = await ovzFetchOpenMeteo(s.lat, s.lon, s.icao);
     if(data){
-      row.wt = data.wt; row.tmax = data.tmax; row.tmin = data.tmin; row.precip = data.precip;
+      row.wt = ovzNoMotregen(data.wt); row.tmax = data.tmax; row.tmin = data.tmin; row.precip = data.precip;
       var tag = data.src; // 'S' | 'M' | 'O'
       row.wsrc = row.wt != null ? tag : ''; row.tsrc = (row.tmax != null || row.tmin != null) ? tag : ''; row.psrc = row.precip != null ? tag : '';
     }
@@ -10082,7 +10095,7 @@ function ovzSyncButtons(){
 }
 function ovzIsStale(){
   try{
-    var c = JSON.parse(localStorage.getItem('rwc-ovz-v8-' + ovzGetSource()) || 'null');
+    var c = JSON.parse(localStorage.getItem('rwc-ovz-v10-' + ovzGetSource()) || 'null');
     return !c || c.date !== ovzEffDate() || c.complete === false || !ovzHasData(c.rows);
   }catch(e){ return true; }
 }

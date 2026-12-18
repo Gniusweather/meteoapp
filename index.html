@@ -7785,10 +7785,11 @@ async function owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key){
     if(!g) continue;
     any=true;
     const isUS2=['KATL','KMIA','KLGA','TJSJ'].indexOf(icao)>=0;
+    // OW1: US keep section-3 if set; OW2 (tmax2/tmin2): always gsynres form-day max/min
     if(isFinite(g.tmax)&&(!isUS2||emp(row.tmax))) row.tmax=owRound(g.tmax);
     if(isFinite(g.tmin)&&(!isUS2||emp(row.tmin))) row.tmin=owRound(g.tmin);
-    if(isFinite(g.tmax)&&(!isUS2||emp(row.tmax2))) row.tmax2=owRound(g.tmax);
-    if(isFinite(g.tmin)&&(!isUS2||emp(row.tmin2))) row.tmin2=owRound(g.tmin);
+    if(isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
+    if(isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
     if(g.rr!=null&&isFinite(g.rr)&&g.rr>=0&&g.rr<=400){
       const rr=(Math.round(g.rr*10)/10).toFixed(1);
       row.rr=rr; row.rr2=rr; // gsynres Prec is the authoritative daily total
@@ -8653,12 +8654,12 @@ async function owLoad(force, emptyOnly){
         if(!g) return;
         // SYNOP section-3 temps win; gsynres fills gaps + sets rain (incl. 0.0 / Tr)
         const rrE=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
-        // Non-US: gsynres daily max/min match paper form; US keep section-3 if already set
+        // OW1: US keep section-3 if set; OW2: always form-day gsynres max/min (incl. US)
         const isUS=['KATL','KMIA','KLGA','TJSJ'].indexOf(icao)>=0;
         if(isFinite(g.tmax) && (!isUS || rrE(row.tmax))){ row.tmax=owRound(g.tmax); }
         if(isFinite(g.tmin) && (!isUS || rrE(row.tmin))){ row.tmin=owRound(g.tmin); }
-        if(isFinite(g.tmax) && (!isUS || rrE(row.tmax2))){ row.tmax2=owRound(g.tmax); }
-        if(isFinite(g.tmin) && (!isUS || rrE(row.tmin2))){ row.tmin2=owRound(g.tmin); }
+        if(isFinite(g.tmax)){ row.tmax2=owRound(g.tmax); }
+        if(isFinite(g.tmin)){ row.tmin2=owRound(g.tmin); }
         if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
           // gsynres Prec is authoritative daily total (incl. 0.0) — overwrite short-period junk
           const rr=(Math.round(g.rr*10)/10).toFixed(1);

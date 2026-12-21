@@ -2779,7 +2779,7 @@ onerror="this.closest('.wx-chart-wrap').classList.add('fail')"/>
   <div class="s-head">
     <div class="s-title">Overzicht weersgesteldheid</div>
     <div style="display:flex;align-items:center;gap:8px;">
-      <span class="ow-status" id="ow-status">Wacht tot 08:30 LT (12:30Z) of druk ↻</span>
+      <span class="ow-status" id="ow-status">Wacht tot 08:15 LT (12:15Z) of druk ↻</span>
       <button class="s-btn" id="ow-copy-btn" onclick="owCopyTable('ow')" title="Copy full OW table">Copy</button>
       <button class="s-btn" id="ow-retry-empty-btn" onclick="owLoad(true,true)" title="Only fill empty stations">Empty</button>
       <button class="s-btn" id="ow-refresh-btn" onclick="owLoad(true,false)" title="Full refresh">↻</button>
@@ -2797,7 +2797,7 @@ onerror="this.closest('.wx-chart-wrap').classList.add('fail')"/>
   <div class="s-head">
     <div class="s-title">OW2</div>
     <div style="display:flex;align-items:center;gap:8px;">
-      <span class="ow-status" id="ow2-status">Wacht tot 08:30 LT (12:30Z) of druk ↻</span>
+      <span class="ow-status" id="ow2-status">Wacht tot 08:15 LT (12:15Z) of druk ↻</span>
       <button class="s-btn" id="ow2-copy-btn" onclick="owCopyTable('ow2')" title="Copy full OW2 table">Copy</button>
       <button class="s-btn" id="ow2-refresh-btn" onclick="owLoad(true)">↻</button>
     </div>
@@ -7662,7 +7662,7 @@ return out;
 
 
 
-/* ── WEERSGESTELDHEID (08:30 LT / 12:30Z) ── */
+/* ── WEERSGESTELDHEID (08:15 LT / 12:15Z) ── */
 const OW_STATIONS=[
   {name:'Aruba (Reina Beatrix)',wmo:['78982'],icao:'TNCA'},
   {name:'Bonaire (Flamingo)',wmo:['78990'],icao:'TNCB'},
@@ -8002,24 +8002,24 @@ function owParseR24(raw){
 function owFormDay(){
   const d=new Date(Date.now()-4*3600e3);
   const mins=d.getUTCHours()*60+d.getUTCMinutes();
-  if(mins<8*60+30) d.setUTCDate(d.getUTCDate()-1);
+  if(mins<8*60+15) d.setUTCDate(d.getUTCDate()-1);
   return {y:d.getUTCFullYear(),mo:d.getUTCMonth()+1,d:d.getUTCDate()};
 }
 function owAfter810(){
   const loc=new Date(Date.now()-4*3600e3);
-  return (loc.getUTCHours()*60+loc.getUTCMinutes())>=8*60+30;
+  return (loc.getUTCHours()*60+loc.getUTCMinutes())>=8*60+15;
 }
 function owLocalMinutes(){
   const loc=new Date(Date.now()-4*3600e3);
   return loc.getUTCHours()*60+loc.getUTCMinutes();
 }
 function owAfter815(){
-  return owLocalMinutes()>=8*60+30; // name kept; cutoff is 08:30 LT
+  return owLocalMinutes()>=8*60+15; // cutoff 08:15 LT / 12:15Z
 }
 function owAutoFetchWindow(){
-  // 08:30–12:00 LT auto-retry for late 12Z reports
+  // 08:15–12:00 LT auto-retry for late 12Z reports
   const m=owLocalMinutes();
-  return m>=8*60+30 && m<=12*60;
+  return m>=8*60+15 && m<=12*60;
 }
 const ow12zReady=Object.create(null); // form-day key → true when 12Z considered in
 function owMark12zIfReady(rows, key){
@@ -8670,8 +8670,8 @@ async function owLoad(force, emptyOnly){
   }catch(e){}
   // Late MUHA/SVVA ensure (again after SYNOP/gsyn batch)
   try{ await owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key); }catch(e){}
-  // OW2: after 08:30 AST, 24h METAR gap-fill for any still-empty station
-  if(typeof owLocalMinutes==='function' && owLocalMinutes()>=8*60+30){
+  // OW2: after 08:15 AST, 24h METAR gap-fill for any still-empty station
+  if(typeof owLocalMinutes==='function' && owLocalMinutes()>=8*60+15){
     if(st2pre) st2pre.textContent='Laden METAR 24u (OW2)…';
     await owMapPool(OW_STATIONS, 6, async function(stn,idx){
       if(stn.sep) return;
@@ -8688,8 +8688,8 @@ async function owLoad(force, emptyOnly){
       if(row.rr2==null||row.rr2===''||row.rr2==='---'||row.rr2==='--.--') row.rr2='—.—';
     });
   }
-  // OW2 final gap-fill: Open-Meteo only after 08:30 AST, only if any gap
-  if(typeof owLocalMinutes==='function' && owLocalMinutes()>=8*60+30){
+  // OW2 final gap-fill: Open-Meteo only after 08:15 AST, only if any gap
+  if(typeof owLocalMinutes==='function' && owLocalMinutes()>=8*60+15){
   const _eOm=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
   const omNeed=OW_STATIONS.some(function(stn,idx){
     if(stn.sep) return false;
@@ -8713,7 +8713,7 @@ async function owLoad(force, emptyOnly){
     if((row.rr2==null||row.rr2==='') && om.rr!=null && isFinite(om.rr)) row.rr2=(Math.round(om.rr*10)/10).toFixed(1);
   });
   } // omNeed
-  } // end Open-Meteo after 08:30
+  } // end Open-Meteo after 08:15
   const got=rows.some(r=>!r.sep&&(r.wx||r.tmax!==''||r.tmin!==''||r.rr));
   const got2=rows.some(r=>!r.sep&&(r.wx2||r.tmax2!==''||r.tmin2!==''||r.rr2));
   const miss=rows.filter(function(r){return !r.sep&&owRowNeedsSynop(r);}).length;
@@ -9493,7 +9493,7 @@ function ovzFormDayBase(){
   // Date wiens UTC-kalenderdatum (Y/M/D) gelijk is aan de l.t.-datum van het
   // formulier — dat is precies de referentie die ovzUtcDay() nodig heeft.
   var lt = new Date(Date.now() - 4 * 3600e3);
-  if(lt.getUTCHours() * 60 + lt.getUTCMinutes() < 510) lt.setUTCDate(lt.getUTCDate() - 1);
+  if(lt.getUTCHours() * 60 + lt.getUTCMinutes() < 495) lt.setUTCDate(lt.getUTCDate() - 1);
   return lt;
 }
 
@@ -9843,7 +9843,7 @@ async function ovzFetchOpenMeteo(lat, lon, icao){
 function ovzEffDate(){
   // Formulier-dag: vandaag vanaf 08:30 l.t. (UTC-4), anders gisteren
   var lt = new Date(Date.now() - 4 * 3600e3);
-  if(lt.getUTCHours() * 60 + lt.getUTCMinutes() < 510) lt.setUTCDate(lt.getUTCDate() - 1);
+  if(lt.getUTCHours() * 60 + lt.getUTCMinutes() < 495) lt.setUTCDate(lt.getUTCDate() - 1);
   return lt.toISOString().slice(0, 10);
 }
 
@@ -10037,8 +10037,8 @@ function renderOvzTable(rows, eff, src){
   var g1 = rows.filter(function(r){ return r.g === 1; }).map(trow).join('');
   var g2 = rows.filter(function(r){ return r.g === 2; }).map(trow).join('');
   var footText = src === 'openmeteo'
-    ? 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>o</b> = Open-Meteo · LET OP: dit zijn hele-kalenderdag min/max/som (UTC), geen uurwaarneming zoals bij SYNOP/METAR · Weertype + neerslag: vandaag (UTC) · Tmax: gisteren (UTC) · Tmin: vandaag (UTC) · Temperaturen half-up afgerond.'
-    : 'Automatisch gevuld om 08:30 uur l.t. · Bron: <b>' + (src === 'metar' ? 'm' : 's') + '</b> = ' + (src === 'metar' ? 'METAR' : 'SYNOP (Ogimet)') + ' — Weertype: SYNOP 12Z · Max/min/neerslag: zelfde gsynres als OW1 · Temperaturen half-up afgerond.';
+    ? 'Automatisch gevuld om 08:15 uur l.t. · Bron: <b>o</b> = Open-Meteo · LET OP: dit zijn hele-kalenderdag min/max/som (UTC), geen uurwaarneming zoals bij SYNOP/METAR · Weertype + neerslag: vandaag (UTC) · Tmax: gisteren (UTC) · Tmin: vandaag (UTC) · Temperaturen half-up afgerond.'
+    : 'Automatisch gevuld om 08:15 uur l.t. · Bron: <b>' + (src === 'metar' ? 'm' : 's') + '</b> = ' + (src === 'metar' ? 'METAR' : 'SYNOP (Ogimet)') + ' — Weertype: SYNOP 12Z · Max/min/neerslag: zelfde gsynres als OW1 · Temperaturen half-up afgerond.';
   host.innerHTML =
     '<div class="ovz-card">' +
       '<div class="ovz-hd"><span class="ovz-ttl">OVERZICHT WEERSGESTELDHEID</span><span class="ovz-code">Code: QF-OBS-OW · V 1.0</span></div>' +

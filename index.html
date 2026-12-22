@@ -8229,6 +8229,48 @@ function owMetarTemps(lines){
   });
   return {tmax,tmin,wx};
 }
+
+function ow2CloudFromMetarLine(line){
+  if(!line) return '';
+  const u=String(line).toUpperCase();
+  // Highest coverage wins: OVC > BKN > SCT > FEW > NCD/NSC/CLR/SKC
+  if(/\bOVC\d{3}\b/.test(u) || /\bOVC\b/.test(u)) return 'geheel bewolkt';
+  if(/\bBKN\d{3}\b/.test(u) || /\bBKN\b/.test(u)) return 'zwaar bewolkt';
+  if(/\bSCT\d{3}\b/.test(u) || /\bSCT\b/.test(u)) return 'half bewolkt';
+  if(/\bFEW\d{3}\b/.test(u) || /\bFEW\b/.test(u)) return 'licht bewolkt';
+  if(/\bNCD\b/.test(u) || /\bNSC\b/.test(u) || /\bCLR\b/.test(u) || /\bSKC\b/.test(u)) return 'licht bewolkt';
+  // RMK ceilometer style: FEW 3200FT
+  if(/\bFEW\s+\d+FT\b/.test(u)) return 'licht bewolkt';
+  if(/\bSCT\s+\d+FT\b/.test(u)) return 'half bewolkt';
+  if(/\bBKN\s+\d+FT\b/.test(u)) return 'zwaar bewolkt';
+  if(/\bOVC\s+\d+FT\b/.test(u)) return 'geheel bewolkt';
+  return '';
+}
+async function ow2MkjpWxFromMetar(){
+  // Prefer ~12Z METAR (dd1200Z … dd1259Z), else closest before 13Z
+  try{
+    const lines=await owFetchMetar24('MKJP');
+    if(!lines||!lines.length) return '';
+    let best='', bestScore=-1;
+    lines.forEach(function(l){
+      const m=l.match(/\b(\d{2})(\d{2})(\d{2})Z\b/);
+      if(!m) return;
+      const hh=parseInt(m[2],10), mm=parseInt(m[3],10);
+      const mins=hh*60+mm;
+      // prefer 12:00–12:59, then 11:00–11:59, then 13:00–13:10
+      let score=-1;
+      if(hh===12) score=1000-mm;
+      else if(hh===11) score=500+mm;
+      else if(hh===13 && mm<=15) score=200-mm;
+      if(score>bestScore){
+        const wx=ow2CloudFromMetarLine(l);
+        if(wx){ bestScore=score; best=wx; }
+      }
+    });
+    return best;
+  }catch(e){ return ''; }
+}
+
 async function owFetchMetar24(icao){
   const url='https://aviationweather.gov/api/data/metar?ids='+encodeURIComponent(icao)+'&format=raw&hours=24';
   try{
@@ -8621,6 +8663,14 @@ async function owLoad(force, emptyOnly){
       if((row.rr2==null||row.rr2==='') && rr!=null) row.rr2=(Math.round(rr*10)/10).toFixed(1);
     }
   });
+  // OW2 MKJP: weertype from ~12Z METAR clouds (FEW/SCT/BKN/OVC/NCD)
+  try{
+    const mi=OW_STATIONS.findIndex(function(st){return st.icao==='MKJP';});
+    if(mi>=0 && rows[mi] && !rows[mi].sep){
+      const mwx=await ow2MkjpWxFromMetar();
+      if(mwx) rows[mi].wx2=mwx;
+    }
+  }catch(e){}
   // OW + OW2: Ogimet gsynres daily Max/Min/Prec for selected stations
   // 81225 Paramaribo, 06240 Amsterdam, 78224 Havana, 80472 Valencia
   const st2pre=$('ow2-status');

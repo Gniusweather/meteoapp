@@ -784,12 +784,6 @@ td.ow-fb::after{content:'';position:absolute;top:3px;right:3px;width:6px;height:
 .ow3-mode-btn.active{background:rgba(77,184,255,0.15);border-color:rgba(77,184,255,0.6);color:#4db8ff;}
 #tab-ow3 .wloading{padding:14px;text-align:center;color:var(--muted);font-family:var(--cond);font-size:16.5px;letter-spacing:1px;animation:ow3Pulse 1.4s ease-in-out infinite;}
 @keyframes ow3Pulse{0%,100%{opacity:1;}50%{opacity:.55;}}
-
-@media (min-width: 900px) {
-  .mc-val, .sy-val { font-size: 1.15em; }
-  .mc { font-size: 1.05em; }
-  table.metar-table td, table.synop-table td { font-size: 15px; }
-}
 </style>
 </head>
 <body>
@@ -1220,9 +1214,9 @@ TAF TNCC 261700Z 2618/2724 12018KT 9999 FEW020 TEMPO 2618/2624 3000 SHRA BKN015C
 </div>
 </div>
 <div class="sub-tab-bar" id="synop-sub-bar">
-<button class="sub-tab-btn" data-sub="tncc" onclick="switchSubTab('synop','tncc')">TNCC</button>
 <button class="sub-tab-btn" data-sub="tnca" onclick="switchSubTab('synop','tnca')">TNCA</button>
 <button class="sub-tab-btn" data-sub="tncb" onclick="switchSubTab('synop','tncb')">TNCB</button>
+<button class="sub-tab-btn" data-sub="tncc" onclick="switchSubTab('synop','tncc')">TNCC</button>
 <button class="sub-tab-btn" data-sub="rules" onclick="switchSubTab('synop','rules')">FM-12</button>
 <button class="sub-tab-btn active" data-sub="encode" onclick="switchSubTab('synop','encode')">Encode</button>
 <button class="sub-tab-btn" data-sub="sutron" onclick="switchSubTab('synop','sutron')">Encoder 2</button>
@@ -3629,54 +3623,12 @@ card.classList.toggle('mc-alert',isSpeci||wxcrit||cbFlag||p.gust>=35);
 if(isNew){
 const rawLine=String(metarLine||'');
 const isSp=/(?:^|\s)SPECI\b/i.test(rawLine);
-const reasons = significantConditionReasons(icao, p, rawLine);
-if(icao==='TNCC' && (reasons.length || isSp)){
-  playBeep();
-  ntfyPublishActive('TNCC '+(isSp?'SPECI':'METAR'), (reasons.join(', ') || 'new report') + ' — ' + metarLine.slice(0,100));
-}
-if(icao==='TNCA' && (isSp && (p.gust>=35 || /\bTS\b/i.test(p.wx||rawLine)))){
-  playBeep();
-  ntfyPublishActive('TNCA SPECI', 'gust '+p.gust+' or TS — ' + metarLine.slice(0,100));
-}
-if(isSp && ['TNCA','TNCB','TNCC'].includes(icao)){
-  ntfyPublishActive(icao+' SPECI issued', metarLine.slice(0,120));
-}
+if(icao==='TNCC') playBeep();
+else if(icao==='TNCA' && isSp && (p.gust>=35) && /\bTS\b/i.test(p.wx||rawLine)) playBeep();
 }
 checkSpeci(icao,metarLine);
 updateMetarSummaryBar();
 return true;
-}
-
-/* ── ntfy alerts (quiet hours 08:00–21:00 AST) ── */
-const NTFY_TOPIC = localStorage.getItem('rwc_ntfy_topic') || 'rwcapp-curacao';
-function isQuietHours(){
-  const now = new Date();
-  const astOffset = -4;
-  const ast = new Date(now.getTime() + astOffset*3600*1000);
-  const h = ast.getUTCHours();
-  return h < 8 || h >= 21;
-}
-async function ntfyPublish(title, msg, tags='warning'){
-  if(isQuietHours()) return;
-  try{
-    await fetch('https://ntfy.sh/'+NTFY_TOPIC, {
-      method: 'POST',
-      headers: {'Title': title, 'Tags': tags, 'Priority': 'high'},
-      body: msg
-    });
-  }catch(e){ console.warn('ntfy fail', e); }
-}
-function ntfyPublishActive(title, msg){ return ntfyPublish(title, msg, 'warning'); }
-
-function significantConditionReasons(icao, p, raw){
-  if(icao !== 'TNCC') return [];
-  const reasons = [];
-  if(p.wx && p.wx !== '--' && p.wx.trim() !== '') reasons.push('wx: '+p.wx);
-  const spdMatch = (p.windBase||'').match(/(\d{2,3})KT/);
-  if(spdMatch && parseInt(spdMatch[1],10) >= 15) reasons.push('sustained '+spdMatch[1]+'kt');
-  if(!isNaN(p.visMin) && p.visMin <= 9000 && p.visMin > 0) reasons.push('vis '+p.visMin+'m');
-  if(/OVC/i.test(p.cld||'')) reasons.push('OVC');
-  return reasons;
 }
 /* ── SPECI (TNCA / TNCB / TNCC) ── */
 function isSpeciText(raw){
@@ -6787,30 +6739,6 @@ const out=await fetchRetry('https://tgftp.nws.noaa.gov/data/raw/sm/smca01.tncc..
 return (out&&out.ok&&out.text)?out.text:'';
 }catch(e){ return ''; }
 }
-
-/* ── SYNOP 78988 watch (every 3h T-5 to T+15, client-side) ── */
-let lastSynop78988 = '';
-async function checkSynop78988(){
-  if(isQuietHours()) return;
-  try{
-    const text = await fetchTgftp78988();
-    if(!text || text.indexOf('78988') < 0){
-      ntfyPublishActive('SYNOP 78988 missing', 'No data or NIL from NOAA');
-      return;
-    }
-    const hash = text.slice(0,200);
-    if(hash !== lastSynop78988){
-      lastSynop78988 = hash;
-      ntfyPublishActive('New SYNOP 78988', text.slice(0,150));
-    }
-    // quality check
-    if(/NIL|missing|incomplete/i.test(text)){
-      ntfyPublishActive('SYNOP 78988 quality', 'Possible NIL or incomplete report');
-    }
-  }catch(e){ console.warn('synop watch', e); }
-}
-setInterval(checkSynop78988, 10*60*1000); // check every 10 min
-setTimeout(checkSynop78988, 5000);
 async function fetchTgftp78988(){
 try{
 const parts=[];
@@ -8025,7 +7953,7 @@ function owWeertype(N,ww){
   return base;
 }
 function ow2Weertype(N,ww){
-  // OW2: present ww wins; else N bands (1-4 licht, 5-6 half, 7 zwaar, 8 geheel)
+  // OW2: present ww wins; else N bands (1-3 licht, 4-5 half, 6-7 zwaar, 8 geheel)
   const base=owNbase(N);
   const c=parseInt(ww,10);
   if(!isNaN(c) && c>=10){
@@ -8479,7 +8407,7 @@ function owRowNeedsSynop(row){
 }
 function owReadKeep(key){
   try{
-    const j=JSON.parse(localStorage.getItem('meteo_owKeep_v7_'+key)||'null');
+    const j=JSON.parse(localStorage.getItem('meteo_owKeep_v8_'+key)||'null');
     if(j&&j.key===key&&Array.isArray(j.rows)) return j.rows;
   }catch(e){}
   if(window.owKeep&&window.owKeep.key===key&&Array.isArray(window.owKeep.rows)) return window.owKeep.rows;
@@ -8488,12 +8416,12 @@ function owReadKeep(key){
 function owWriteKeep(key, rows){
   const copy=(rows||[]).map(function(r){return Object.assign({}, r);});
   window.owKeep={key:key, rows:copy};
-  try{ localStorage.setItem('meteo_owKeep_v7_'+key, JSON.stringify({key:key, rows:copy, at:Date.now()})); }catch(e){}
+  try{ localStorage.setItem('meteo_owKeep_v8_'+key, JSON.stringify({key:key, rows:copy, at:Date.now()})); }catch(e){}
   try{ // prune saved days older than 7 days
     const old=[];
     for(let i=0;i<localStorage.length;i++){
       const k=localStorage.key(i);
-      if(k&&k.indexOf('meteo_owKeep_v7_')===0&&k!=='meteo_owKeep_v7_'+key){
+      if(k&&k.indexOf('meteo_owKeep_v8_')===0&&k!=='meteo_owKeep_v8_'+key){
         try{ const j=JSON.parse(localStorage.getItem(k)||'null'); if(!j||!j.at||Date.now()-j.at>7*86400e3) old.push(k); }catch(e){ old.push(k); }
       }
     }
@@ -8563,13 +8491,17 @@ async function owLoad(force, emptyOnly){
       // Never soft-skip while MUHA (or SVVA) still missing max/min
       const needGsyn=keep0.some(function(r){
         if(!r||r.sep) return false;
-        if(['MUHA','SVVA','KATL','KMIA','KLGA','TJSJ','SMJP','EHAM','MDSD','TNCC','TNCA','TNCB'].indexOf(r.icao)<0) return false;
+        // Main-synop-only stations do not need gsynres
+        if(MAIN_SYNOP_ONLY.indexOf(r.icao)>=0) return false;
+        if(['MUHA','SVVA','KATL','KMIA','KLGA','TJSJ','SMJP','EHAM','TNCB'].indexOf(r.icao)<0) return false;
         const re=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'; };
         return re(r.tmax)||re(r.tmin)||re(r.rr)||!r.wx;
       });
       // Before 10:30 AST still run empty-only path so late 12Z/gsynres can fill
+      // But if 12Z is already marked ready for this form day, soft-skip even in morning
       const morning=typeof owAutoFetchWindow==='function' && owAutoFetchWindow();
-      if(missOw===0 && !needGsyn && !morning){
+      const ready=ow12zReady[key];
+      if(missOw===0 && !needGsyn && (!morning || ready)){
         owRender(keep0, fd, true);
         owRender(keep0, fd, true, 'ow2-table-host', 'wx2');
         owLastKey=key;
@@ -8627,7 +8559,7 @@ async function owLoad(force, emptyOnly){
     // MUHA + SVVA first: gsynres max/min/rain (do not wait for full SYNOP loop)
   if(stEl) stEl.textContent='Laden gsynres MUHA/SVVA…';
   try{ await owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key); }catch(e){}
-  await owMapPool(OW_STATIONS, 10, async (stn,idx)=>{
+  await owMapPool(OW_STATIONS, 14, async (stn,idx)=>{
     if(stn.sep) return;
     const row0=rows[idx];
     // Perf: skip complete stations unless force needs ww refresh for weak weertype
@@ -8678,6 +8610,8 @@ async function owLoad(force, emptyOnly){
     const d06=r06?owDecode(r06.rep):null;
     const row=rows[idx];
     if(d12){
+      // Store SYNOP 24h rain (section 333 or section-1 6-group tR=4) for gsynres cross-check
+      if(d12._r24!=null && isFinite(d12._r24)) row._synRr24=d12._r24;
       // Present ww (e.g. 10 nevel, 60 regen) always wins over saved cloud-only text
       const wx=owWeertype(d12.N,d12.ww);
       const wwN=parseInt(d12.ww,10);
@@ -8751,12 +8685,14 @@ async function owLoad(force, emptyOnly){
     KMIA:'72202',KLGA:'72503',SMJP:'81225',TTPP:'78970',TJSJ:'78526',
     MDSD:'78485',SVVA:'80472'
   };
+  // These stations use ONLY the main 12Z SYNOP for everything (no gsynres climate)
+  const MAIN_SYNOP_ONLY=['TNCA','TNCC','TNCM','TTPP','MDSD'];
   try{
     const gsynList=Object.keys(GSYN);
-    // Batch of 8 for faster climate fill
-    for(let gi=0;gi<gsynList.length;gi+=8){
-      const batch=gsynList.slice(gi,gi+8);
-      await Promise.all(batch.map(async function(icao){
+    // All gsynres in one parallel batch (faster form fill)
+    await Promise.all(gsynList.map(async function(icao){
+        // Main-synop-only stations never take climate from gsynres
+        if(MAIN_SYNOP_ONLY.indexOf(icao)>=0) return;
         const mi=OW_STATIONS.findIndex(function(st){return st.icao===icao;});
         if(mi<0) return;
         const row=rows[mi];
@@ -8782,17 +8718,21 @@ async function owLoad(force, emptyOnly){
           }catch(e){}
         }
         if(!g) return;
-        // SYNOP section-3 temps win; gsynres fills gaps + sets rain (incl. 0.0 / Tr)
+        // Non-main stations: gsynres is authoritative for 24h max/min/rain
         const rrE=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
         // OW1: US keep section-3 if set; OW2: always form-day gsynres max/min (incl. US)
-        const isUS=['KATL','KMIA','KLGA','TJSJ'].indexOf(icao)>=0;
-        if(isFinite(g.tmax) && (!isUS || rrE(row.tmax))){ row.tmax=owRound(g.tmax); }
-        if(isFinite(g.tmin) && (!isUS || rrE(row.tmin))){ row.tmin=owRound(g.tmin); }
-        if(isFinite(g.tmax)){ row.tmax2=owRound(g.tmax); }
-        if(isFinite(g.tmin)){ row.tmin2=owRound(g.tmin); }
+        // Always take gsynres climate for non-main stations (OW and OW2)
+        if(isFinite(g.tmax)){ row.tmax=owRound(g.tmax); row.tmax2=owRound(g.tmax); }
+        if(isFinite(g.tmin)){ row.tmin=owRound(g.tmin); row.tmin2=owRound(g.tmin); }
         if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
           // gsynres Prec is authoritative daily total (incl. 0.0) — overwrite short-period junk
-          const rr=(Math.round(g.rr*10)/10).toFixed(1);
+          let rrNum=g.rr;
+          // If SYNOP 24h is ~1/10 of gsynres (e.g. 60034 → 0.3 vs gsynres 3.0), prefer SYNOP
+          const syn=row._synRr24;
+          if(syn!=null && isFinite(syn) && syn>=0 && syn<1 && rrNum>=1 && Math.abs(rrNum/10 - syn)<0.15){
+            rrNum=syn;
+          }
+          const rr=(Math.round(rrNum*10)/10).toFixed(1);
           row.rr=rr; row.rr2=rr;
         }
         // OW2 primary gsynres stations: always climate from gsynres
@@ -8805,33 +8745,12 @@ async function owLoad(force, emptyOnly){
           }
         }
       }));
-    }
   }catch(e){}
   // Late MUHA/SVVA ensure (again after SYNOP/gsyn batch)
   try{ await owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key); }catch(e){}
   // OW1/OW2: METAR 24h disabled — SYNOP + gsynres only
   // OW1/OW2: Open-Meteo disabled — SYNOP + gsynres only
   
-  // OW2: re-assert gsynres climate for primary stations (after METAR/OM gap-fill)
-  try{
-    const prim=['TNCB','TNCE','EHAM','KATL','KMIA','KLGA','TJSJ'];
-    const G2={TNCB:'78990',TNCE:'78873',EHAM:'06240',KATL:'72219',KMIA:'72202',KLGA:'72503',TJSJ:'78526'};
-    await Promise.all(prim.map(async function(icao){
-      const mi=OW_STATIONS.findIndex(function(st){return st.icao===icao;});
-      if(mi<0) return;
-      const row=rows[mi];
-      if(!row||row.sep) return;
-      try{
-        const g=await owFetchGsynresForce(G2[icao], y, mo, d);
-        if(!g) return;
-        if(isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
-        if(isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
-        if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
-          row.rr2=(Math.round(g.rr*10)/10).toFixed(1);
-        }
-      }catch(e){}
-    }));
-  }catch(e){}
   const got=rows.some(r=>!r.sep&&(r.wx||r.tmax!==''||r.tmin!==''||r.rr));
   const got2=rows.some(r=>!r.sep&&(r.wx2||r.tmax2!==''||r.tmin2!==''||r.rr2));
   const miss=rows.filter(function(r){return !r.sep&&owRowNeedsSynop(r);}).length;
@@ -8891,7 +8810,7 @@ function owResetForm(){
   try{
     const fd=owFormDay();
     const key=fd.y+'-'+fd.mo+'-'+fd.d;
-    try{ localStorage.removeItem('meteo_owKeep_v7_'+key); }catch(e){}
+    try{ localStorage.removeItem('meteo_owKeep_v8_'+key); }catch(e){}
     try{ window.owKeep=null; }catch(e){}
     try{ if(typeof _gsynCache==='object'){ for(const k of Object.keys(_gsynCache)) delete _gsynCache[k]; } }catch(e){}
     try{ if(typeof _owGetCache==='object'){ for(const k of Object.keys(_owGetCache)) delete _owGetCache[k]; } }catch(e){}

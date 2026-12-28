@@ -1,5 +1,5 @@
-/* RWCAPP service worker v53 — single-file app restored */
-const CACHE = 'rwcapp-shell-v53';
+/* RWCAPP service worker v54 — single-file app restored */
+const CACHE = 'rwcapp-shell-v54';
 const PRECACHE = ['./', './index.html', './manifest.webmanifest', './icon.svg', './sw.js'];
 const LIVE_HOSTS = [
   'tgftp.nws.noaa.gov','aviationweather.gov','api.open-meteo.com','marine-api.open-meteo.com',

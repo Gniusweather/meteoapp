@@ -8055,10 +8055,10 @@ function owAwcUrl(){
   return 'https://aviationweather.gov/api/data/metar?ids='+ids+'&hours=24&format=raw';
 }
 const _owGetCache=Object.create(null);
-// Ogimet throttles bursts: keep at most 6 of its requests running
+// Ogimet throttles bursts: keep at most 2 of its requests running
 let _owActive=0; const _owQueue=[];
 async function _owSlot(fn){
-  if(_owActive>=6) await new Promise(function(r){_owQueue.push(r);});
+  if(_owActive>=2) await new Promise(function(r){_owQueue.push(r);});
   else _owActive++;
   try{ return await fn(); }
   finally{ const n=_owQueue.shift(); if(n) n(); else _owActive--; }
@@ -8320,7 +8320,7 @@ function owRender(rows, fd, filled, hostId, wxKey){
 let owLastKey='';
 let owTimer=null;
 let owBusy=false;
-let _owRetried='';
+let _owRetry={key:'',n:0,t:0};
 function owWxTemplateList(){
   return [
     'onbewolkt','licht bewolkt','half bewolkt','zwaar bewolkt','geheel bewolkt',
@@ -8526,6 +8526,7 @@ async function owLoad(force, emptyOnly){
   owBusy=true;
   try{
   if(force && !emptyOnly){
+    _owRetry.n=0;
     try{ for(const k in _owGetCache) delete _owGetCache[k]; }catch(e){}
     try{ for(const k in _gsynCache) delete _gsynCache[k]; }catch(e){}
     try{ delete ow12zReady[key]; }catch(e){}
@@ -8553,8 +8554,6 @@ async function owLoad(force, emptyOnly){
 
   // 1) SYNOP first (12Z weertype, 18Z Tmax, 06Z Tmin, 24h rain)
     // MUHA + SVVA first: gsynres max/min/rain (do not wait for full SYNOP loop)
-  // start gsynres now so it downloads alongside the SYNOPs (applied after them)
-  OW_STATIONS.forEach(function(st){ if(!st.sep && (force || owRowNeedsSynop(rows[OW_STATIONS.indexOf(st)]))) owFetchGsynres(st.wmo[0]==='78325'?'78224':st.wmo[0], y, mo, d); });
   let painting=false, netFail=false;
   const paint=function(){
     if(painting) return; painting=true;
@@ -8645,6 +8644,10 @@ async function owLoad(force, emptyOnly){
       tmax=best!=null?best:eve;
     }
     let tmaxFb='',tminFb='';
+    if(us && d12){
+      if(d12.Tmax!=null){ row.tmax=row.tmax2=owRound(d12.Tmax); row.s3max=true; row.tmaxFb=''; }
+      if(d12.Tmin!=null){ row.tmin=row.tmin2=owRound(d12.Tmin); row.s3min=true; row.tminFb=''; }
+    }
     // D: prefer section-3 climate from main synop when present
     if(d12&&d12.Tmax!=null) tmax=d12.Tmax;
     else if(d18&&d18.Tmax!=null){ tmax=d18.Tmax; if(us) tmaxFb=String(r18.h).padStart(2,'0')+':'+String(r18.mi).padStart(2,'0')+'Z'; }
@@ -8733,8 +8736,8 @@ async function owLoad(force, emptyOnly){
         const rrE=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
         // OW1: US keep section-3 if set; OW2: always form-day gsynres max/min (incl. US)
         // Always take gsynres climate for non-main stations (OW and OW2)
-        if(isFinite(g.tmax)){ row.tmax=owRound(g.tmax); row.tmax2=owRound(g.tmax); }
-        if(isFinite(g.tmin)){ row.tmin=owRound(g.tmin); row.tmin2=owRound(g.tmin); }
+        if(isFinite(g.tmax) && !row.s3max){ row.tmax=owRound(g.tmax); row.tmax2=owRound(g.tmax); }
+        if(isFinite(g.tmin) && !row.s3min){ row.tmin=owRound(g.tmin); row.tmin2=owRound(g.tmin); }
         if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
           // gsynres Prec is authoritative daily total (incl. 0.0) — overwrite short-period junk
           let rrNum=g.rr;
@@ -8749,8 +8752,8 @@ async function owLoad(force, emptyOnly){
         // OW2 primary gsynres stations: always climate from gsynres
         const ow2GsynPrim=['TNCB','TNCE','EHAM','KATL','KMIA','KLGA','TJSJ'];
         if(ow2GsynPrim.indexOf(icao)>=0){
-          if(isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
-          if(isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
+          if(isFinite(g.tmax) && !row.s3max) row.tmax2=owRound(g.tmax);
+          if(isFinite(g.tmin) && !row.s3min) row.tmin2=owRound(g.tmin);
           if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
             row.rr2=(Math.round(g.rr*10)/10).toFixed(1);
           }
@@ -8763,7 +8766,9 @@ async function owLoad(force, emptyOnly){
   // OW1/OW2: Open-Meteo disabled — SYNOP + gsynres only
   
   // one automatic second try for stations whose download failed
-  if(netFail && _owRetried!==key){ _owRetried=key; setTimeout(function(){ owLoad(true,true); }, 12000); }
+  if(_owRetry.key!==key) _owRetry={key:key,n:0};
+  clearTimeout(_owRetry.t);
+  if(netFail && _owRetry.n<3){ _owRetry.n++; _owRetry.t=setTimeout(function(){ owLoad(false); }, 20000*_owRetry.n); }
   const got=rows.some(r=>!r.sep&&(r.wx||r.tmax!==''||r.tmin!==''||r.rr));
   const got2=rows.some(r=>!r.sep&&(r.wx2||r.tmax2!==''||r.tmin2!==''||r.rr2));
   const miss=rows.filter(function(r){return !r.sep&&owRowNeedsSynop(r);}).length;

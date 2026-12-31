@@ -2979,9 +2979,9 @@ o.start(now+t);o.stop(now+t+0.27);
 }catch(e){}
 }
 /* ── FETCH ── */
-async function fetchTimeout(url){
+async function fetchTimeout(url,ms){
 const ctrl=new AbortController();
-const id=setTimeout(()=>ctrl.abort(),TIMEOUT_MS);
+const id=setTimeout(()=>ctrl.abort(),ms||TIMEOUT_MS);
 try{const r=await fetch(url,{cache:'no-store',signal:ctrl.signal});clearTimeout(id);return r;}
 catch(e){clearTimeout(id);throw e;}
 }
@@ -3055,6 +3055,7 @@ async function robustFetch(url){
 const all=getFetchSources();
 let sources=all.filter(s=>!proxyTripped(s.name));
 if(!sources.some(s=>s.name!=='custom'&&s.name!=='direct')) sources=all;
+const ogimet=url.indexOf('ogimet.com')>=0; // never send Ogimet parallel copies
 return new Promise(resolve=>{
 let next=0,pending=0,done=false,timer=null;
 const finish=v=>{ if(done)return; done=true; clearTimeout(timer); resolve(v); };
@@ -3064,10 +3065,10 @@ clearTimeout(timer);
 if(next>=sources.length){ if(!pending) finish({ok:false}); return; }
 const src=sources[next++];
 pending++;
-timer=setTimeout(start,HEDGE_MS);
+if(!ogimet) timer=setTimeout(start,HEDGE_MS);
 (async()=>{
 try{
-const r=await fetchTimeout(src.build(url));
+const r=await fetchTimeout(src.build(url), ogimet?15000:0);
 if(src.name==='direct'&&r&&(r.status===404||r.status===410)) return {ok:false,permanent:true};
 if(r&&r.ok){
 const text=await src.extract(r);
@@ -7692,7 +7693,7 @@ const OW_STATIONS=[
   {name:'Amsterdam',wmo:['06240'],icao:'EHAM'},
   {name:'Atlanta',wmo:['72219'],icao:'KATL'},
   {name:'Bogotá',wmo:['80222'],icao:'SKBO'},
-  {name:'Havana',wmo:['78224','78325'],icao:'MUHA'},
+  {name:'Havana',wmo:['78224'],icao:'MUHA'},
   {name:'Kingston',wmo:['78397'],icao:'MKJP'},
   {name:'Miami',wmo:['72202'],icao:'KMIA'},
   {name:'New York',wmo:['72503'],icao:'KLGA'},
@@ -7762,58 +7763,21 @@ function owParseGsynresText(text, y, mo, d){
   return {tmax:tmax, tmin:tmin, rr:rr};
 }
 
-async function owFetchGsynresForce(ind, y, mo, d){
-  return owFetchGsynres(ind, y, mo, d);
-}
-async function owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key){
-  const hard=[['MUHA','78224'],['SVVA','80472']];
-  const emp=function(v){ return v==null||v===''||v==='—.—'||v==='---'||v==='—'||v==='--.--'; };
-  let any=false;
-  for(let hi=0;hi<hard.length;hi++){
-    const icao=hard[hi][0], ind=hard[hi][1];
-    const mi=OW_STATIONS.findIndex(function(st){return st.icao===icao;});
-    if(mi<0) continue;
-    const row=rows[mi];
-    if(!row||row.sep) continue;
-    let g=await owFetchGsynresForce(ind, y, mo, d);
-    if(!g){
-      try{ const lg=JSON.parse(localStorage.getItem('meteo_gsynLast_'+icao)||'null'); if(lg&&lg.day===y+'-'+mo+'-'+d) g=lg; }catch(e){}
-    }
-    if(!g) continue;
-    any=true;
-    const isUS2=['KATL','KMIA','KLGA','TJSJ'].indexOf(icao)>=0;
-    // OW1: US keep section-3 if set; OW2 (tmax2/tmin2): always gsynres form-day max/min
-    if(isFinite(g.tmax)&&(!isUS2||emp(row.tmax))) row.tmax=owRound(g.tmax);
-    if(isFinite(g.tmin)&&(!isUS2||emp(row.tmin))) row.tmin=owRound(g.tmin);
-    if(isFinite(g.tmax)) row.tmax2=owRound(g.tmax);
-    if(isFinite(g.tmin)) row.tmin2=owRound(g.tmin);
-    if(g.rr!=null&&isFinite(g.rr)&&g.rr>=0&&g.rr<=400){
-      const rr=(Math.round(g.rr*10)/10).toFixed(1);
-      row.rr=rr; row.rr2=rr; // gsynres Prec is the authoritative daily total
-    }
-    try{ localStorage.setItem('meteo_gsynLast_'+icao, JSON.stringify({tmax:g.tmax,tmin:g.tmin,rr:g.rr,day:y+'-'+mo+'-'+d,at:Date.now()})); }catch(e){}
-  }
-  if(any){
-    try{
-      owWriteKeep(key, rows);
-      owRender(rows, fd, true);
-      owRender(rows, fd, true, 'ow2-table-host', 'wx2');
-    }catch(e){}
-  }
-  return any;
-}
-
 async function owFetchGsynres(ind, y, mo, d){
   const ck=String(ind)+'|'+y+'-'+mo+'-'+d;
-  if(_gsynCache[ck]) return _gsynCache[ck];
   const url='https://www.ogimet.com/cgi-bin/gsynres?lang=en&ord=REV&ndays=10&ano='+y+
     '&mes='+String(mo).padStart(2,'0')+'&day='+String(d).padStart(2,'0')+'&hora=12&ind='+ind;
+  const c=_gsynCache[ck];
+  if(c){
+    if(c.full || Date.now()-c.at<300000) return c.res;
+    delete _gsynCache[ck]; delete _owGetCache[url];
+  }
   try{
     const text=await owGet(url);
-    const parsed=owParseGsynresText(text, y, mo, d);
-    if(!parsed) return null;
-    const res={tmax:parsed.tmax, tmin:parsed.tmin, rr:parsed.rr, ind:String(ind)};
-    _gsynCache[ck]=res;
+    if(!text) return null; // download failed: not remembered, so it is retried
+    const p=owParseGsynresText(text, y, mo, d);
+    const res=p?{tmax:p.tmax, tmin:p.tmin, rr:p.rr, ind:String(ind)}:null;
+    _gsynCache[ck]={res:res, at:Date.now(), full:!!(p&&p.tmax!==undefined&&p.tmin!==undefined&&p.rr!=null)};
     return res;
   }catch(e){ return null; }
 }
@@ -8063,8 +8027,17 @@ async function _owSlot(fn){
   try{ return await fn(); }
   finally{ const n=_owQueue.shift(); if(n) n(); else _owActive--; }
 }
-async function owGet(url){
-  if(_owGetCache[url]) return _owGetCache[url];
+const _owPending=new Map(); let _owFails=0;
+function owGet(url){
+  if(_owGetCache[url]) return Promise.resolve(_owGetCache[url]);
+  let p=_owPending.get(url);
+  if(!p){
+    p=_owGetNow(url).then(function(t){ _owPending.delete(url); if(!t) _owFails++; return t; });
+    _owPending.set(url,p);
+  }
+  return p;
+}
+async function _owGetNow(url){
   const run=function(){ return fetchRetry(url,1); };
   try{
     // fetchRetry already walks direct + every proxy (jina, corsproxy, …)
@@ -8503,7 +8476,7 @@ async function owLoad(force, emptyOnly){
   if(!force){
     const keep0=owReadKeep(key);
     if(keep0 && keep0.length){
-      const missOw=keep0.filter(function(r){return !r.sep && !owRowFilledOw(r);}).length;
+      const missOw=keep0.filter(function(r){return !r.sep && owRowNeedsSynop(r);}).length;
       // Never soft-skip while MUHA (or SVVA) still missing max/min
       const needGsyn=keep0.some(function(r){
         if(!r||r.sep) return false;
@@ -8574,7 +8547,7 @@ async function owLoad(force, emptyOnly){
 
   // 1) SYNOP first (12Z weertype, 18Z Tmax, 06Z Tmin, 24h rain)
     // MUHA + SVVA first: gsynres max/min/rain (do not wait for full SYNOP loop)
-  let painting=false, netFail=false;
+  let painting=false;
   const paint=function(){
     if(painting) return; painting=true;
     setTimeout(function(){ if(!painting) return; painting=false;
@@ -8583,6 +8556,12 @@ async function owLoad(force, emptyOnly){
   if(stEl) stEl.textContent='Laden SYNOP (alle stations)…';
   let all={};
   if(rows.some(function(r){return !r.sep&&(force||owRowNeedsSynop(r));})){ try{ all=await owFetchAllSynops(y,mo,d); }catch(e){} }
+  const fails0=_owFails;
+  // Havana + Valencia depend most on gsynres: ask for those first
+  [['MUHA','78224'],['SVVA','80472']].forEach(function(h){
+    const r=rows.find(function(x){return !x.sep&&x.icao===h[0];});
+    if(r&&(force||owRowNeedsSynop(r))) owFetchGsynres(h[1], y, mo, d);
+  });
   await owMapPool(OW_STATIONS, 14, async (stn,idx)=>{
     if(stn.sep) return;
     const row0=rows[idx];
@@ -8608,10 +8587,9 @@ async function owLoad(force, emptyOnly){
     if(!parsed.length && /^(TNCA|TNCB|TNCC)$/.test(stn.icao)){
       parsed=owParseOgimet(await owGet('https://www.ogimet.com/ultimos_synops2.php?estado=Cura&fmt=html&Enviar=Ver')).filter(function(r){return stn.wmo.indexOf(r.wmo)>=0;});
     }
-    if(!parsed.length && stn.wmo && stn.wmo.length){
+    if(!parsed.length && ['KATL','KMIA','KLGA','TNCA','TNCB','TNCC'].indexOf(stn.icao)>=0){
       try{ parsed=await owFetchTgftp(stn.wmo); }catch(e){ parsed=parsed||[]; }
     }
-    if(!has12(parsed)) netFail=true;
     const us=['KATL','KMIA','KLGA','TJSJ'].includes(stn.icao);
     const r12=us?owPick1152(parsed,y,mo,d):owPickHour(parsed,y,mo,d,[12]);
     const r18=owPickHour(parsed,py,pmo,pd, us?[17]:[18]);
@@ -8706,7 +8684,7 @@ async function owLoad(force, emptyOnly){
   };
   // These stations use ONLY the main 12Z SYNOP for everything (no gsynres climate)
   try{
-    const gsynList=Object.keys(GSYN);
+    const gsynList=['MUHA','SVVA'].concat(Object.keys(GSYN).filter(function(k){return k!=='MUHA'&&k!=='SVVA';}));
     // All gsynres in one parallel batch (faster form fill)
     await Promise.all(gsynList.map(async function(icao){
         const mi=OW_STATIONS.findIndex(function(st){return st.icao===icao;});
@@ -8716,8 +8694,7 @@ async function owLoad(force, emptyOnly){
         const needOw=(row.tmax==null||row.tmax==='')||(row.tmin==null||row.tmin==='')||_rrE(row.rr);
         const needOw2=(row.tmax2==null||row.tmax2==='')||(row.tmin2==null||row.tmin2==='')||_rrE(row.rr2);
         // Full force: always refresh climate from gsynres. Empty-only: only if gaps.
-        if(!force && !needOw && !needOw2) return;
-        if(emptyOnly && !force && !needOw && !needOw2) return;
+        if((!force||emptyOnly) && !needOw && !needOw2) return;
         if(force && !emptyOnly){
           try{ delete _gsynCache[String(GSYN[icao])+'|'+y+'-'+mo+'-'+d]; }catch(e){}
         }
@@ -8771,25 +8748,28 @@ async function owLoad(force, emptyOnly){
         }
       }));
   }catch(e){}
-  // Late MUHA/SVVA ensure (again after SYNOP/gsyn batch)
-  try{ await owApplyMuhaSvvaGsyn(rows, y, mo, d, fd, key); }catch(e){}
   // OW1/OW2: METAR 24h disabled — SYNOP + gsynres only
   // OW1/OW2: Open-Meteo disabled — SYNOP + gsynres only
   
-  // one automatic second try for stations whose download failed
+  // retry what is still empty: soon after a failed download, slower if Ogimet simply has no value yet
   if(_owRetry.key!==key) _owRetry={key:key,n:0};
   clearTimeout(_owRetry.t);
-  if((netFail || rows.some(function(r){return !r.sep&&owRowNeedsSynop(r);})) && _owRetry.n<40 && owAutoFetchWindow()){ _owRetry.n++; _owRetry.t=setTimeout(function(){ owLoad(false); }, Math.min(20000*_owRetry.n,60000)); }
+  if(rows.some(function(r){return !r.sep&&owRowNeedsSynop(r);}) && _owRetry.n<60 && owAutoFetchWindow()){
+    _owRetry.n++;
+    _owRetry.t=setTimeout(function(){ owLoad(false); }, _owFails>fails0 ? Math.min(20000*_owRetry.n,60000) : 120000);
+  }
   const got=rows.some(r=>!r.sep&&(r.wx||r.tmax!==''||r.tmin!==''||r.rr));
   const got2=rows.some(r=>!r.sep&&(r.wx2||r.tmax2!==''||r.tmin2!==''||r.rr2));
   const miss=rows.filter(function(r){return !r.sep&&owRowNeedsSynop(r);}).length;
   owWriteKeep(key, rows);
   owRender(rows, fd, got);
   owRender(rows, fd, got2, 'ow2-table-host', 'wx2');
+  const waiting=rows.filter(function(r){return !r.sep&&owRowNeedsSynop(r);}).map(function(r){return r.name.replace(/ \(.*/,'');});
+  const wait=waiting.length?('wacht op '+waiting.slice(0,4).join(', ')+(waiting.length>4?' +'+(waiting.length-4):'')):'';
   const st2=$('ow2-status');
-  if(st2) st2.textContent=got2?(miss?('Opgeslagen · nog '+miss+' open · '+key):('Gevuld · opgeslagen · '+key)):('Geen data — ⚙ CORS · '+key);
+  if(st2) st2.textContent=got2?(miss?('Opgeslagen · '+wait+' · '+key):('Gevuld · opgeslagen · '+key)):('Geen data — ⚙ CORS · '+key);
   if(got||got2) owLastKey=key;
-  if(stEl) stEl.textContent=got?(miss?('Opgeslagen · nog '+miss+' open · '+key):('Gevuld · opgeslagen · '+key)):('Geen SYNOP — ⚙ CORS proxy · '+key);
+  if(stEl) stEl.textContent=got?(miss?('Opgeslagen · '+wait+' · '+key):('Gevuld · opgeslagen · '+key)):('Geen SYNOP — ⚙ CORS proxy · '+key);
   if(host) host.setAttribute('data-filled', (got||got2)?'1':'0');
   const host2=$('ow2-table-host');
   if(host2) host2.setAttribute('data-filled', got2?'1':'0');
@@ -8820,7 +8800,7 @@ function owWatch(){
       if(owBusy) return;
       { const k=owReadKeep(key); if(k && !k.some(function(r){return !r.sep && owRowNeedsSynop(r);})) return; } // everything filled
       // Retry incomplete stations only (not full wipe)
-      owLoad(true, true);
+      owLoad(false);
     }catch(e){}
   }, 5*60*1000);
   // First check shortly after load if already in window
@@ -8828,12 +8808,18 @@ function owWatch(){
     try{
       const f=owFormDay();
       const key=f.y+'-'+f.mo+'-'+f.d;
-      if(owAutoFetchWindow() && !owBusy) owLoad(true, true);
+      if(owAutoFetchWindow() && !owBusy) owLoad(false);
     }catch(e){}
   }, 8000);
 }
 owWatch();
 window.owCopyCell=owCopyCell;
+const _owSharedAt=Object.create(null);
+window.owGetShared=function(url){
+  if(Date.now()-(_owSharedAt[url]||0)>300000){ delete _owGetCache[url]; _owSharedAt[url]=Date.now(); }
+  return owGet(url);
+};
+window.owFetchAllSynops=owFetchAllSynops;
 
 function owResetForm(){
   try{
@@ -9647,12 +9633,35 @@ async function fetchNoaaTncc(force){
   return [];
 }
 
+var __ovzAll = null, __ovzAllAt = 0;
+function ovzAll(){
+  if(!__ovzAll || Date.now() - __ovzAllAt > 120000){
+    var p = ovzEffDate().split('-'); __ovzAllAt = Date.now();
+    __ovzAll = window.owFetchAllSynops(+p[0], +p[1], +p[2]);
+  }
+  return __ovzAll;
+}
+var OVZ_US = ['KATL','KMIA','KLGA','TJSJ'], OVZ_MAIN = ['TNCA','TNCC','TNCM','TTPP','MDSD'];
 async function ovzFetchSynop(wmo, icao){
   var b = new Date(Date.now() - 50 * 3600e3);          // gisteren 18Z moet erin vallen
   var begin = '' + b.getUTCFullYear() + String(b.getUTCMonth()+1).padStart(2,'0') + String(b.getUTCDate()).padStart(2,'0') + String(b.getUTCHours()).padStart(2,'0') + '00';
   var url = 'https://www.ogimet.com/cgi-bin/getsynop?block=' + wmo + '&begin=' + begin;
-  var r = await fetchURL(url, 1);
-  if(!r || !r.text || !/AAXX/.test(r.text)) r = {text:''};
+  var z = function(x){ return String(x).padStart(2,'0'); };
+  var has12 = false, lines = [], dt = ovzUtcDay(0);
+  var wmos = [String(wmo)];
+  var all = {}; try{ all = await ovzAll(); }catch(e){}
+  for(var wi = 0; wi < wmos.length && !has12; wi++){
+    var got = (all[wmos[wi]] || []).map(function(o){ return [wmo,o.y,z(o.mo),z(o.d),z(o.h),z(o.mi),o.rep].join(','); });
+    var is12 = function(l){ var p = l.split(','); return (+(p[1]+p[2]+p[3]) === dt && (p[4] === '12' || (p[4] === '11' && +p[5] >= 50))); };
+    if(!got.some(is12)){
+      var u = url.replace('block=' + wmo, 'block=' + wmos[wi]);
+      var txt = String(await window.owGetShared(u)).split('\n').map(function(l){ return l.replace(/^\d{5},/, wmo + ','); });
+      got = got.concat(txt.filter(function(l){ return /AAXX/.test(l); }));
+    }
+    has12 = got.some(is12);
+    lines = lines.concat(got);
+  }
+  var r = {text: lines.join('\n')};
   if(String(wmo) === '78988'){
     // NOAA tgftp raw is the primary source for Curaçao; Ogimet fills history.
     try{
@@ -9699,6 +9708,10 @@ async function ovzFetchSynop(wmo, icao){
     if(ovzMatchesSynopticHour(day,hh,mm,dYest,18) && ok(P.temp_max) && ovzTempPlausible(P.temp_max, P.temp_c)) tmax18 = P.temp_max;
     // TNCA/TNCC/TNCM: also section-3 group 1 at today 12Z for max
     if(abcMax && ovzMatchesSynopticHour(day,hh,mm,dToday,12) && ok(P.temp_max) && ovzTempPlausible(P.temp_max, P.temp_c)) tmax12 = P.temp_max;
+    if((OVZ_US.indexOf(icao) >= 0 || OVZ_MAIN.indexOf(icao) >= 0) && ovzMatchesSynopticHour(day,hh,mm,dToday,12)){
+      if(ok(P.temp_max)) out.max12 = P.temp_max;
+      if(ok(P.temp_min)) out.min12 = P.temp_min;
+    }
     // Tmin: vandaag 06Z (2-groep sectie 3); backup vandaag 00Z
     if(ovzMatchesSynopticHour(day,hh,mm,dToday,6) && ok(P.temp_min) && ovzTempPlausible(P.temp_min, P.temp_c)) tmin06 = P.temp_min;
     if(ovzMatchesSynopticHour(day,hh,mm,dToday,0) && ok(P.temp_min) && ovzTempPlausible(P.temp_min, P.temp_c)) tmin00 = P.temp_min;
@@ -9730,6 +9743,9 @@ async function ovzFetchSynop(wmo, icao){
     out.tmax = abcMax ? (tmax12 != null ? tmax12 : tmax18) : tmax18;
     out.tmin = tmin06 != null ? tmin06 : tmin00;
   }
+  if(out.max12 != null) out.tmax = out.max12;
+  if(out.min12 != null) out.tmin = out.min12;
+  out.rr24 = p12 != null;
   out.wt = w12;
   out.precip = p12 != null ? p12 : (pSeen6 ? pSum6 : null);
   if(out.tmax == null && out.tmin == null && out.wt == null && out.precip == null) return null;
@@ -9991,7 +10007,12 @@ async function buildOverzicht(force){
     }catch(e){}
   }
   if(st) st.textContent = 'Genereren…';
-  host.innerHTML = '<div class="wloading">Stationsdata ophalen (' + srcLabel + ')…</div>';
+  var shown = false;
+  try{
+    var cur = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+    if(cur && cur.date === eff && ovzHasData(cur.rows)){ renderOvzTable(cur.rows, eff, src); shown = true; }
+  }catch(e){}
+  if(!shown) host.innerHTML = '<div class="wloading">Stationsdata ophalen (' + srcLabel + ')…</div>';
   __ovzMetarStats = {ok:0, unreachable:0, noReports:0};
   if(src === 'metar'){ await ovzLoadCheckWx(force); }
   else { __ovzCw = {state:'', text:null, used:0}; }
@@ -10004,7 +10025,7 @@ async function buildOverzicht(force){
       var s = queue.shift();
       rowsByIcao[s.icao] = await fetchStation(s);
       done++;
-      if(myRun === __ovzRunId) host.innerHTML = '<div class="wloading">Stationsdata ophalen (' + srcLabel + ')… ' + done + '/' + OVZ_STATIONS.length + '</div>';
+      if(myRun === __ovzRunId && !shown) host.innerHTML = '<div class="wloading">Stationsdata ophalen (' + srcLabel + ')… ' + done + '/' + OVZ_STATIONS.length + '</div>';
     }
   }
   async function fetchStation(s){
@@ -10016,6 +10037,7 @@ async function buildOverzicht(force){
     if(data){
       row.wt = ovzNoMotregen(data.wt); row.tmax = data.tmax; row.tmin = data.tmin; row.precip = data.precip;
       var tag = data.src; // 'S' | 'M' | 'O'
+      row.max12 = data.max12 != null; row.min12 = data.min12 != null; row.rr24 = !!data.rr24;
       row.wsrc = row.wt != null ? tag : ''; row.tsrc = (row.tmax != null || row.tmin != null) ? tag : ''; row.psrc = row.precip != null ? tag : '';
     }
     return row;
@@ -10032,8 +10054,8 @@ async function buildOverzicht(force){
       await Promise.all(rows.map(async function(row){
         if(!row || !row.wmo) return;
         try{
-          var gurl = 'https://www.ogimet.com/cgi-bin/gsynres?lang=en&ord=REV&ndays=5&ano='+gy+'&mes='+String(gmo).padStart(2,'0')+'&day='+String(gd).padStart(2,'0')+'&hora=12&ind='+encodeURIComponent(row.wmo);
-          var gr = await fetchURL(gurl, 1);
+          var gurl = 'https://www.ogimet.com/cgi-bin/gsynres?lang=en&ord=REV&ndays=10&ano='+gy+'&mes='+String(gmo).padStart(2,'0')+'&day='+String(gd).padStart(2,'0')+'&hora=12&ind='+encodeURIComponent(row.wmo);
+          var gr = {text: await window.owGetShared(gurl)};
           if(!gr || !gr.text) return;
           var g = null;
           if(typeof owParseGsynresText === 'function'){
@@ -10066,9 +10088,10 @@ async function buildOverzicht(force){
           }
           if(!g) return;
           function ornd(n){ if(n==null||!isFinite(n)) return null; var x=Number(n); return (x-Math.floor(x))>=0.5?Math.ceil(x):Math.floor(x); }
-          if(isFinite(g.tmax)){ row.tmax=ornd(g.tmax); row.tsrc='S'; }
-          if(isFinite(g.tmin)){ row.tmin=ornd(g.tmin); row.tsrc='S'; }
-          if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400){
+          var main = OVZ_MAIN.indexOf(row.icao) >= 0, us = OVZ_US.indexOf(row.icao) >= 0;
+          if(isFinite(g.tmax) && !(main && row.tmax != null) && !(us && row.max12)){ row.tmax=ornd(g.tmax); row.tsrc='S'; }
+          if(isFinite(g.tmin) && !(main && row.tmin != null) && !(us && row.min12)){ row.tmin=ornd(g.tmin); row.tsrc='S'; }
+          if(g.rr!=null && isFinite(g.rr) && g.rr>=0 && g.rr<=400 && !(main && row.rr24)){
             row.precip = Math.round(g.rr*10)/10;
             row.psrc = 'S';
           }
@@ -10076,6 +10099,17 @@ async function buildOverzicht(force){
       }));
     }catch(e){}
   }
+
+  // never lose a value found earlier today
+  try{
+    var old = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+    if(old && old.date === eff) rows.forEach(function(r){
+      var o = old.rows.find(function(x){ return x.icao === r.icao; });
+      if(o) [['wt','wsrc'],['tmax','tsrc'],['tmin','tsrc'],['precip','psrc']].forEach(function(k){
+        if(r[k[0]] == null && o[k[0]] != null){ r[k[0]] = o[k[0]]; r[k[1]] = o[k[1]]; }
+      });
+    });
+  }catch(e){}
 
   // Cache altijd bijwerken (sleutel is per bron, dus nooit fout), maar alleen
   // tekenen als dit nog steeds de nieuwste run is.
@@ -10090,7 +10124,8 @@ async function buildOverzicht(force){
   // Cache alleen een tabel met data; bij METAR alleen als ELK station bereikbaar was,
   // anders wordt bij de volgende keer openen (en elke 5 min) opnieuw geprobeerd.
   // Dit gebeurt ook voor een inmiddels verdrongen run: de sleutel is per bron, dus nooit fout.
-  var complete = ovzHasData(rows) && !(src === 'metar' && __ovzMetarStats.unreachable > 0);
+  var complete = ovzHasData(rows) && !(src === 'metar' && __ovzMetarStats.unreachable > 0)
+    && !(src === 'synop' && rows.some(function(r){ return r.wt == null || r.tmax == null || r.tmin == null || r.precip == null; }));
   if(ovzHasData(rows)){
     try{ localStorage.setItem(cacheKey, JSON.stringify({date: eff, rows: rows, complete: complete, diag: diag})); }catch(e){}
   } else {
